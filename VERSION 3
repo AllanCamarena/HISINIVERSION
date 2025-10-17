@@ -1,0 +1,250 @@
+proc sql;
+	create table hisinisi as 
+	select * from HSICTMP.HISINI_NUEVOV2;
+quit;
+
+
+
+
+/* ============================================== */
+/* 1) Normaliza ICD y calcula el año (de FEC_CONT) */
+/* ============================================== */
+
+data HIST_SOLI_ICD_ANUAL;
+  set hisinisi(keep=siniestro CLV_ICD10 reserva FEC_CONT);
+  length CLV $32 ANIO 8;
+
+  /* Mantener siniestro como texto */
+  SINIESTRO = strip(siniestro);
+
+  /* Normalizar ICD */
+  CLV = upcase(strip(CLV_ICD10));
+
+  /* Extraer año (por ejemplo de 202303  2023) */
+  if not missing(FEC_CONT) then ANIO = input(substr(left(FEC_CONT),1,4), 8.);
+run;
+
+
+/* ============================================== */
+/* 2) Suma de gasto/reserva por siniestro–año–ICD */
+/* ============================================== */
+
+proc sql;
+  create table ICD_RESUMEN_ANUAL as
+  select 
+      SINIESTRO,
+      ANIO,
+      CLV,
+      sum(reserva) as GASTO_TOTAL
+  from HIST_SOLI_ICD_ANUAL
+  where not missing(CLV)
+  group by SINIESTRO, ANIO, CLV;
+quit;
+
+
+/* ============================================== */
+/* 3) Selecciona el ICD con mayor gasto por año   */
+/* ============================================== */
+
+proc sort data=ICD_RESUMEN_ANUAL;
+  by SINIESTRO ANIO descending GASTO_TOTAL descending CLV;
+run;
+
+data ICD_MAX_SINIESTRO_ANIO;
+  set ICD_RESUMEN_ANUAL;
+  by SINIESTRO ANIO;
+  if first.ANIO then output;
+run;
+
+
+/* ============================================== */
+/* 4) Une al universo base (por siniestro y año)  */
+/* ============================================== */
+
+data FINAL_BASE;
+  set hisinisi;
+  length SINIESTRO $16 ANIO 8;
+
+  SINIESTRO = strip(siniestro);
+  if not missing(FEC_CONT) then ANIO = input(substr(left(FEC_CONT),1,4), 8.);
+run;
+
+
+proc sql;
+  create table FINAL_UNIDO_PLUS_ANUAL as
+  select a.*,
+         b.CLV as ICD10_GASCHIDO,
+         b.GASTO_TOTAL as GASTO_MAX_ANIO
+  from FINAL_BASE as a
+  left join ICD_MAX_SINIESTRO_ANIO as b
+    on a.SINIESTRO = b.SINIESTRO
+   and a.ANIO = b.ANIO;
+quit;
+
+
+
+proc sql;
+	create table polizarioAlan as 
+	select * from POLI.POLIZARIO_202509;
+quit;
+
+proc sql;
+create table base_2 as 
+select 
+    a.*, 
+   b.AGTE AS AGTE_OK
+from FINAL_UNIDO_PLUS_ANUAL as a
+left join WORK.POLIZARIOALAN as b
+on a.polvig3_EMI = b.poliza;
+quit;
+
+data HISINI2023;
+set base_2;
+año = substr(FEC_CONT, 1, 4);
+if año = '2023';
+drop año;
+run;
+
+/* Crear una nueva tabla filtrando solo los registros del año 2023 */
+data HISINI2023V2;
+set HISINI2.HS202509;
+año = substr(FEC_CONT, 1, 4);
+if año = '2023';
+drop año;
+run;
+
+/*Asegúrate de que ambas estén ordenadas por las llaves */
+proc sort data=HISINI2023(keep=FEC_CONT SOLI) out=H1 nodupkey; 
+    by FEC_CONT SOLI; 
+run;
+
+proc sort data=HISINI2023V2 out=H2_sorted; 
+    by FEC_CONT SOLI; 
+run;
+
+/*Cruce para obtener los registros que están solo en HISINI2023V2 */
+data DIF_HISINI_V2_NO_V1;
+    merge H2_sorted(in=a) H1(in=b);
+    by FEC_CONT SOLI;
+    if a and not b; /* Solo los que están en V2 pero no en V1 */
+run;
+
+proc sql;
+    create table TABLAHISINI as
+    select 
+        FEC_CONT,
+        SINIESTRO,
+        POLIZA,
+        SOLI,
+        RESERVA,
+        TITULAR,
+        AFECTADO,
+        FEC_PRIGAS,
+        CLV_ICD10,
+        SEX_AFE,
+        FEC_NACAFE,
+        DED,
+        COA,
+        DES_CIR,
+        CVE_CPT,
+        TIPO_SOL,
+        CSRAMO,
+        SR_ORIG,
+        TERRITORIO,
+        SISTEMA,
+        RVA_BD,
+        numatencion,
+        numfolio,
+        numdictamen,
+        Tipoaut,
+        fec_fact as fecha_factura,
+        fectmindict,
+        RFC_PRES,
+        PREST,
+        FAMILIA,
+       	NH_ATEN as NH,
+        ciudad,
+        estado,
+        dur_sin,
+        dur_alt,
+        ICD10_GAS,
+        EDAD,
+        RVA_INF,
+		case 
+			when upcase(strip(tipo_pago)) = 'N' then 'ND'
+			when upcase(strip(tipo_pago)) = 'P' then 'PD' 
+			ELSE tipo_pago
+        END as t_pago, 
+        FEC_FACT_G as fec_factg_,
+        NH_ATEN,
+        M_med,
+        M_HOSP,
+        M_OTROS,
+        M_int,
+        M_FARM,
+        M_NI,
+        POOL,
+        TNEG,
+        TCAR,
+        polvig3_EMI,
+        inivig3_EMI,
+        finvig3_EMI,
+        polvig_2,
+        FINI_VIG_2 as inivig_2,
+        FVEN_VIG_2 as finvig_2,
+        fechdict_ok,
+		POLVIG as Poliza_Vigente,
+		FINI_VIG as fecha_InicioV,
+		FVEN_VIG as fecha_finV,
+		ID_ASEG,
+		AGTE_OK
+    from DIF_HISINI_V2_NO_V1;
+quit;
+
+data TABLAHISINI;
+set TABLAHISINI;
+if tipo_sol in('U','P','T','I','D','A','C') then tipo_pago='PD';
+if tipo_sol in('R','G','V','E') then tipo_pago='R';
+
+/*CREAMOS TIPO DE PAGO*/
+if tipo_pago='' then tipo_pago='ND';
+run;
+
+/* 1) Agregar columnas faltantes con valor 'ND' */
+data TABLAHISINI;
+    set TABLAHISINI;
+    length GamaHospDesc $200;
+    GamaHospDesc = 'ND';
+run;
+
+
+data base_3;
+    set base_3;
+    rename ICD10_GASCHIDO=ICD10_GAS;
+run;
+
+
+data TABLAHISINI_ordenada;
+    retain FEC_CONT SINIESTRO POLIZA SOLI RESERVA TITULAR AFECTADO FEC_PRIGAS CLV_ICD10 SEX_AFE FEC_NACAFE DED COA DES_CIR CVE_CPT TIPO_SOL CSRAMO SR_ORIG TERRITORIO SISTEMA RVA_BD numatencion numfolio numdictamen Tipoaut t_pago fecha_factura fectmindict RFC_PRES PREST FAMILIA NH GamaHospDesc ciudad estado dur_sin dur_alt EDAD RVA_INF fec_factg_ NH_ATEN M_med M_HOSP M_OTROS M_int M_FARM M_NI pool TNEG TCAR polvig3_EMI inivig3_EMI finvig3_EMI polvig_2 inivig_2 finvig_2 fechdict_ok Poliza_Vigente fecha_InicioV fecha_finV ID_ASEG tipo_pago ICD10_GAS AGTE_OK;
+    set TABLAHISINI;
+run;
+
+
+/* 1. Ordenar la tabla base_3 por FEC_CONT */
+proc sort data=base_3;
+    by FEC_CONT;
+run;
+
+/* 2. Ordenar la tabla TABLAHISINI_ordenada por FEC_CONT */
+proc sort data=TABLAHISINI_ordenada;
+    by FEC_CONT;
+run;
+
+/* 3. Hacer el append */
+proc append base=base_3 data=TABLAHISINI_ordenada force;
+run;
+
+
+data HSICTMP.HISINI_NuevoV3(compress=yes);
+    set WORK.base_3;
+run;
