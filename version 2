@@ -1,0 +1,4963 @@
+/* Establece una librería llamada 'insumo' que apunta al directorio donde se encuentran los insumos de cierre */
+libname insumos1  "/salud/BI_038_11_SF/Insumos_Cierre";
+libname hisini2 "/salud/BI_038_11_SF/HIST_SINI/paso_int";
+libname insumos2 "/salud/BI_038_13_ST/BASES/HISINITMP";
+libname hisini3 "/salud/BI_038_11_SF/HIST_SINI/Source";
+libname fecfam "/salud/BI_038_13_ST/MATERIALIZACION/Source/Prueba";
+/**Establece la libreria para consumir infoautoriza**/
+libname infoa "/salud/BI_038_13_ST/SINIESTROS/Source";
+
+
+libname catfec "/datos/DATOS/BI_038_06_SF/LoB/FecMin";
+/**siniestros AyE*/
+
+libname HSICTMP "/salud/BI_038_13_ST/BASES/HISINITMP";
+
+/**POLIZARIO**/
+LIBNAME poli "/salud/BI_038_11_SF/Polizario_GMC_APC_GMI";
+
+LIBNAME SAC "/salud/BI_038_11_SF/SINI_TOT/Target";
+
+/**Establece la libreria donde se almacenara la base final**/
+libname SNACTMP "/salud/BI_038_13_ST/BASES/SINACTMP";
+
+
+
+%let mes_actual = 202509;
+
+/* 
+==============================================================================================================================
+=========================================IMPORTAR CATALOGOS================================================================================
+==================================================================================================================================
+==================================================================================================================================
+*/
+
+
+/* ===================== ARCHIVO DE PRUEBA CONTABLE ===================== */
+proc import file="/salud/BI_038_13_ST/BASES/HISINITMP/INSUMOS/NomenclaturaHospFINAL.xlsx"
+    out=rfc_propio
+    dbms=xlsx
+    replace;
+	sheet="rfc propio"n;
+    getnames=yes;
+run;
+
+
+/* ===================== ARCHIVO DE PRUEBA CONTABLE ===================== */
+proc import file="/salud/BI_038_13_ST/BASES/HISINITMP/INSUMOS/NomenclaturaHospFINAL.xlsx"
+    out=factura
+    dbms=xlsx
+    replace;
+	sheet="factura";
+    getnames=yes;
+run;
+
+
+/* ===================== ARCHIVO DE PRUEBA CONTABLE ===================== */
+proc import file="/salud/BI_038_13_ST/BASES/HISINITMP/INSUMOS/NomenclaturaHospFINAL.xlsx"
+    out=MXP
+    dbms=xlsx
+    replace;
+	sheet="MXP";
+    getnames=yes;
+run;
+
+
+
+/* Paso 1: Crear una nueva tabla con las columnas renombradas */
+data MXP_CAT;
+  set MXP;
+
+  /* Paso 2: Renombrar la columna RFC */
+  rfc_cat = RFC;
+  MXP_CAT = MXP ;
+
+  /* Paso 3: Eliminar la columna original RFC */
+  drop RFC MXP g h;
+run;
+
+proc sql;
+  create table mxp_cat_unico as
+  select distinct MXP_CAT, RFC_HISTSINI,Sucursales as Sucursales_MXP
+  from mxp_cat
+  where not missing(MXP_CAT);
+quit;
+
+/* 
+==============================================================================================================================
+=========================================Concatenar SINIESTROS_AYE================================================================================
+==================================================================================================================================
+==================================================================================================================================*/
+
+data SiniestrosAyETempCOMPLETO;
+  set 
+    insumos1.t_siniestros_ae_&mes_actual.
+    insumos1.SINIESTROS_AE_202412
+    insumos1.SINIESTROS_AE_202312
+    insumos1.SINIESTROS_AE_202212
+  ;
+run;
+
+
+proc sort data=SiniestrosAyETempCOMPLETO; by FEC_CONT; run;
+
+/**
+data WORK.SINIESTROS_AE_HIST (compress=yes);
+  set 
+    INSUMOS1.T_SINIESTROS_AE_202509;
+run;
+
+**/
+
+
+data SiniestrosAyETemp;
+  set SiniestrosAyETempCOMPLETO(
+    keep=FEC_CONT FEC_EST_OC SINIESTRO POLIZA SOLI RESERVA TITULAR AFECTADO 
+         SUBRAMO FEC_PRIGAS CLV_ICD10 TERRITORIO SEX_AFE FEC_NACAFE DED COA DES_CIR 
+         CVE_CPT TIPO_SOL SISTEMA CSRAMO OCURRIDO FEC_OCU
+    rename=(CSRAMO = SR_ORIG
+            OCURRIDO = RVA_BD)
+  );
+  /* Crear variables de llave */
+  llave = catx('_', SOLI, POLIZA, SINIESTRO);
+  llaveMAX = catx('_', POLIZA, SINIESTRO);
+run;
+
+
+
+
+%macro fix_mojibake_fast(data=, out=, vars=, kcvt_dir=wlatin1_to_utf8);
+data &out;
+  set &data;
+
+  array _cvars {*} &vars;
+  length _tmp $32767;
+
+  do _i = 1 to dim(_cvars);
+    _tmp = coalescec(_cvars[_i], '');
+
+    /* --- short-circuit: si no hay signos típicos, no hagas nada --- */
+    if indexc(_tmp, 'ÃÂ¥?ÐÔ') > 0 then do;
+
+      /* 1) Un solo KCVT (elige dirección correcta). Quita el que no necesites. */
+      %if %upcase(&kcvt_dir)=WLATIN1_TO_UTF8 %then %do;
+        _tmp = kcvt(_tmp, 'wlatin1', 'utf8');
+      %end;
+      %else %if %upcase(&kcvt_dir)=UTF8_TO_WLATIN1 %then %do;
+        _tmp = kcvt(_tmp, 'utf8', 'wlatin1');
+      %end;
+      /* Si no quieres KCVT, pasa kcvt_dir=none */
+      %else %do; /* none */ %end;
+
+      if indexc(_tmp, '¥ÐÔ') then _tmp = translate(_tmp, 'ÑÑÓ', '¥ÐÔ');
+
+      /* 3) Elimina basura suelta muy común (rápido) */
+      if index(_tmp, 'Â') then _tmp = compress(_tmp, 'Â');
+      if index(_tmp, '?') then _tmp = compress(_tmp, '?');
+
+      /* 4) Secuencias "Ãx" típicas de UTF-8 mal interpretado (solo si aparece 'Ã') */
+      if index(_tmp, 'Ã') then do;
+        if index(_tmp,'Ã±') then _tmp = tranwrd(_tmp, 'Ã±', 'ñ');
+        if index(_tmp,'Ã‘') then _tmp = tranwrd(_tmp, 'Ã‘', 'Ñ');
+        if index(_tmp,'Ã¡') then _tmp = tranwrd(_tmp, 'Ã¡', 'á');
+        if index(_tmp,'Ã©') then _tmp = tranwrd(_tmp, 'Ã©', 'é');
+        if index(_tmp,'Ã­') then _tmp = tranwrd(_tmp, 'Ã­', 'í');
+        if index(_tmp,'Ã³') then _tmp = tranwrd(_tmp, 'Ã³', 'ó');
+        if index(_tmp,'Ãº') then _tmp = tranwrd(_tmp, 'Ãº', 'ú');
+        if index(_tmp,'Ã¼') then _tmp = tranwrd(_tmp, 'Ã¼', 'ü');
+        if index(_tmp,'Ãœ') then _tmp = tranwrd(_tmp, 'Ãœ', 'Ü');
+        if index(_tmp,'Ã?') then _tmp = tranwrd(_tmp, 'Ã?', 'Í');
+        if index(_tmp,'Ã‰') then _tmp = tranwrd(_tmp, 'Ã‰', 'É');
+        if index(_tmp,'Ã“') then _tmp = tranwrd(_tmp, 'Ã“', 'Ó');
+        if index(_tmp,'Ãš') then _tmp = tranwrd(_tmp, 'Ãš', 'Ú');
+        if index(_tmp,'Ã€') then _tmp = tranwrd(_tmp, 'Ã€', 'À');
+        if index(_tmp,'Ã ') then _tmp = tranwrd(_tmp, 'Ã ', 'à');
+        if index(_tmp,'Ã¨') then _tmp = tranwrd(_tmp, 'Ã¨', 'è');
+        if index(_tmp,'Ã¬') then _tmp = tranwrd(_tmp, 'Ã¬', 'ì');
+        if index(_tmp,'Ã²') then _tmp = tranwrd(_tmp, 'Ã²', 'ò');
+        if index(_tmp,'Ã¹') then _tmp = tranwrd(_tmp, 'Ã¹', 'ù');
+      end;
+		/* 5) Reemplazos directos de acentos (por si ya vienen en latin1 sin mojibake) */
+		_tmp = tranwrd(_tmp, 'á', 'á');
+		_tmp = tranwrd(_tmp, 'é', 'é');
+		_tmp = tranwrd(_tmp, 'í', 'í');
+		_tmp = tranwrd(_tmp, 'ó', 'ó');
+		_tmp = tranwrd(_tmp, 'ú', 'ú');
+		_tmp = tranwrd(_tmp, 'Á', 'Á');
+		_tmp = tranwrd(_tmp, 'É', 'É');
+		_tmp = tranwrd(_tmp, 'Í', 'Í');
+		_tmp = tranwrd(_tmp, 'Ó', 'Ó');
+		_tmp = tranwrd(_tmp, 'Ú', 'Ú');
+		_tmp = tranwrd(_tmp, 'ñ', 'ñ');
+		_tmp = tranwrd(_tmp, 'Ñ', 'Ñ');
+		/* Corrección de equivalencias mal grabadas */
+		_tmp = tranwrd(_tmp, 'À', 'Á');  /* A grave -> A aguda */
+		_tmp = tranwrd(_tmp, 'È', 'É');  /* E grave -> E aguda */
+		_tmp = tranwrd(_tmp, 'Ì', 'Í');  /* I grave -> I aguda */
+		_tmp = tranwrd(_tmp, 'Ò', 'Ó');  /* O grave -> O aguda */
+		_tmp = tranwrd(_tmp, 'Ù', 'Ú');  /* U grave -> U aguda */
+      /* 5) Normalización de espacios */
+      _tmp = compbl(_tmp);
+      _tmp = strip(_tmp);
+    end;
+
+    _cvars[_i] = _tmp;
+  end;
+
+  drop _i _tmp;
+run;
+%mend;
+
+/* ===== Uso (rápido) ===== */
+%fix_mojibake_fast(
+  data=SiniestrosAyETemp,
+  out =SiniestrosAyETemp_fix,
+  vars=AFECTADO TITULAR DES_CIR,
+  kcvt_dir=utf8_to_wlatin1   /* ó kcvt_dir=none si ves que ya salen bien sin KCVT */
+);
+
+/* Capitalización opcional (barata): */
+data SiniestrosAyETemp_fix;
+  set SiniestrosAyETemp_fix;
+  AFECTADO = upcase(AFECTADO);
+  TITULAR  = upcase(TITULAR);
+  DES_CIR = upcase (DES_CIR);
+run;
+
+
+
+data SiniestrosAyETemp_fix2;
+  set SiniestrosAyETemp_fix;
+
+  length AFECTADO_CLEAN TITULAR_CLEAN $200;
+
+  /* 1. Sustituir SUB (hex 1A) por Ñ cuando esté solo */
+  AFECTADO_CLEAN = translate(AFECTADO, 'Ñ', byte(26));
+  TITULAR_CLEAN  = translate(TITULAR , 'Ñ', byte(26));
+
+  /* 2. Mapear casos con SUB + E  É */
+  AFECTADO_CLEAN = tranwrd(AFECTADO_CLEAN, byte(26)||'E', 'É');
+  TITULAR_CLEAN  = tranwrd(TITULAR_CLEAN , byte(26)||'E', 'É');
+
+  /* 3. Reemplazos de mojibake más comunes */
+  array vars_to_fix{*} AFECTADO_CLEAN TITULAR_CLEAN;
+  do i = 1 to dim(vars_to_fix);
+     /* Vocales con acento */
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, 'µ', 'Á');   /* GONZµLEZ  GONZÁLEZ */
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, 'E', 'É');  /* JOSE  JOSÉ */
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, 'I', 'Í');
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, 'O', 'Ó');
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, 'U', 'Ú');
+
+     /* Ñ variantes raras */
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, 'N', 'Ñ');
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, '~N', 'Ñ');
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, '˜', 'Ñ');
+
+     /* Otros equivalentes */
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, 'ª', 'Ó');
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, 'º', 'Ú');
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, '¢', 'Í');
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, '¥', 'Ñ');
+
+     /* Byte 144 (hex 90)  É */
+     vars_to_fix{i} = tranwrd(vars_to_fix{i}, byte(144), 'É');
+  end;
+
+  /* 4. Eliminar caracteres fuera de rango permitidos (mantener acentos y Ñ) */
+  AFECTADO_CLEAN = prxchange('s/[^A-Z0-9ÑÁÉÍÓÚÜ\s]//', -1, AFECTADO_CLEAN);
+  TITULAR_CLEAN  = prxchange('s/[^A-Z0-9ÑÁÉÍÓÚÜ\s]//', -1, TITULAR_CLEAN);
+
+  /* 5. Normalizar espacios */
+  AFECTADO_CLEAN = compbl(strip(AFECTADO_CLEAN));
+  TITULAR_CLEAN  = compbl(strip(TITULAR_CLEAN));
+
+  /* 6. Sobrescribir */
+  AFECTADO = AFECTADO_CLEAN;
+  TITULAR  = TITULAR_CLEAN;
+
+  drop AFECTADO_CLEAN TITULAR_CLEAN i;
+run;
+
+
+data SiniestrosAyETemp_fix3;
+  set SiniestrosAyETemp_fix2;
+
+  /* Eliminar dígitos al final del string */
+  AFECTADO = prxchange('s/\s*\d+$//', -1, AFECTADO);
+  TITULAR  = prxchange('s/\s*\d+$//', -1, TITULAR);
+
+  /* Normalizar espacios otra vez */
+  AFECTADO = compbl(strip(AFECTADO));
+  TITULAR  = compbl(strip(TITULAR));
+run;
+
+
+data historico_Siniestros_ae;
+    set SiniestrosAyETemp_fix3;
+    /* Crear variables temporales para guardar los valores */
+    temp_RESERVA = RESERVA;
+    temp_RVA_BD = RVA_BD;
+
+    /* Intercambiar los valores */
+    RESERVA = temp_RVA_BD;
+    RVA_BD = temp_RESERVA;
+
+    /* Eliminar las variables temporales si no las necesitas */
+    drop temp_RESERVA temp_RVA_BD;
+run;
+	
+
+
+
+/* 
+==============================================================================================================================
+=========================================Catalogo de prestadores===============================================================
+==================================================================================================================================
+*/
+
+/* ===================== VIGENTES ===================== */
+data T_REDPRES2505_n;
+  set HISINI2.T_REDPRES_2509;
+  length CvePrestador_key $40;
+
+  /* Normaliza clave */
+  CvePrestador = strip(CvePrestador);
+  CvePrestador_key = upcase(compress(CvePrestador,,'sp'));
+
+  /* Limpieza de NombreComun */
+  NombreComun = upcase(strip(NombreComun));
+
+  /* Limpieza de NH */
+  NH = strip(NH);
+  if not missing(NH) then do;
+    NH = tranwrd(NH, 'N.H.', '');
+    NH = tranwrd(NH, 'N H',  '');
+    NH = tranwrd(NH, 'NH.',  '');
+    NH = tranwrd(NH, 'N.H',  '');
+    NH = upcase(strip(NH));
+  end;
+
+  /* Clasificación internacional */
+  IF substr(upcase(CvePrestador),1,3) in ("EXT","EUA","INT") THEN FAMILIA = "INTERNACIONAL";
+run;
+
+/* ---- Limpieza de mojibake en vigentes ---- */
+%fix_mojibake_fast(
+  data=T_REDPRES2505_n,
+  out =T_REDPRES2505_fix,
+  vars=NombreComun Ciudad Estado,
+  kcvt_dir=utf8_to_wlatin1
+);
+
+data T_REDPRES2505_fix;
+  set T_REDPRES2505_fix;
+  NombreComun = upcase(NombreComun);
+  Ciudad      = upcase(Ciudad);
+  Estado      = upcase(Estado);
+run;
+
+
+/* ===================== IMPORTACIÓN DE TODOS LOS NO VIGENTES ===================== */
+proc import file="/salud/BI_038_13_ST/BASES/HISINITMP/INSUMOS/ExportaPresFiscalTotal-Julio.xlsx"
+    out=NoVigentes
+    dbms=xlsx
+    replace;
+    getnames=yes;
+run;
+
+
+/* ===================== NO VIGENTES ===================== */
+data NoVigentes_Clean_n;
+  set NoVigentes;
+  length GamaHospDesc $50 NH $50 FAMILIA $50 CvePrestador_key $40;
+
+  if missing(GamaHospDesc) then GamaHospDesc = "";
+  if missing(NH) then NH = "";
+  if missing(FAMILIA) then FAMILIA = "";
+
+  /* Normaliza clave */
+  CvePrestador = strip(CvePrestador);
+  CvePrestador_key = upcase(compress(CvePrestador,,'sp'));
+  if missing(CvePrestador_key) then delete;
+
+  /* Limpieza de NombreComun */
+  NombreComun = upcase(strip(NombreComun));
+
+  /* Limpieza de NH */
+  NH = strip(NH);
+  if not missing(NH) then do;
+    NH = tranwrd(NH, 'N.H.', '');
+    NH = tranwrd(NH, 'N H',  '');
+    NH = tranwrd(NH, 'NH.',  '');
+    NH = tranwrd(NH, 'N.H',  '');
+    NH = upcase(strip(NH));
+  end;
+
+  keep CvePrestador CvePrestador_key NombreComun EstatusPres TipoPrest 
+       GamaHospDesc Ciudad Estado FAMILIA NH RazonSocial;
+run;
+
+/* ---- Limpieza de mojibake en no vigentes ---- */
+%fix_mojibake_fast(
+  data=NoVigentes_Clean_n,
+  out =NoVigentes_Clean_fix,
+  vars=NombreComun Ciudad Estado,
+  kcvt_dir=utf8_to_wlatin1
+);
+
+data NoVigentes_Clean_fix;
+  set NoVigentes_Clean_fix;
+  NombreComun = upcase(NombreComun);
+  Ciudad      = upcase(Ciudad);
+  Estado      = upcase(Estado);
+run;
+
+
+/* ===================== COMPLETA NOMBRE DE VIGENTES CON RAZONSOCIAL ===================== */
+proc sql;
+  create table Vigentes as
+  select 
+      a.CvePrestador,
+      a.CvePrestador_key,
+      case 
+          when missing(a.NombreComun) and not missing(b.RazonSocial) 
+               then upcase(strip(b.RazonSocial))
+          else a.NombreComun
+      end as NombreComun length=200,
+      a.Ciudad,
+      a.Estado,
+      a.FAMILIA,
+      a.NH,
+      'VIGENTE' as VIGENCIA length=10
+  from T_REDPRES2505_fix a
+  left join NoVigentes_Clean_fix b
+    on a.CvePrestador = b.CvePrestador
+  ;
+quit;
+
+
+/* ===================== ANTIJOIN (no vigentes únicos) ===================== */
+data NoVigentes_Unicos_n;
+  if _N_=1 then do;
+    declare hash h(dataset:'T_REDPRES2505_fix(keep=CvePrestador_key)');
+    h.defineKey('CvePrestador_key'); 
+    h.defineDone();
+  end;
+  set NoVigentes_Clean_fix;
+  if h.check() ne 0;
+run;
+
+
+/* ===================== MARCA NO VIGENTES ===================== */
+data NoVigentesU; 
+  set NoVigentes_Unicos_n; 
+  length VIGENCIA $10; 
+  VIGENCIA='NO VIGENTE'; 
+run;
+
+
+/* ===================== DEDUP ===================== */
+proc sort data=Vigentes    nodupkey; by CvePrestador_key; run;
+proc sort data=NoVigentesU nodupkey; by CvePrestador_key; run;
+
+
+/* ===================== UNION FINAL ===================== */
+data Final_Set;
+  set Vigentes NoVigentesU;
+run;
+
+/* ===================== VALIDACIÓN ===================== */
+proc sql;
+  select count(*) as vigentes         from T_REDPRES2505_n;
+  select count(*) as novig_importados from NoVigentes;
+  select count(*) as novig_unicos     from NoVigentes_Unicos_n;
+  select count(*) as total_final      from Final_Set;
+quit;
+
+
+
+proc sql;
+	create table autoprueba as
+	select * 
+	from INFOA.INFOAUTORIZA_HISTORICO;
+quit;
+
+
+/* === 1. Leer cada línea como string gigante === */
+data FACTURADO_rawlines;
+    infile "/salud/BI_038_13_ST/BASES/HISINITMP/INSUMOS/Facturado0709.csv"
+           lrecl=32767 firstobs=2 truncover;
+    length line $32767;
+    input line $char32767.;
+run;
+
+
+/* === 2. Separar en columnas y renombrar === */
+data FACTURADO_raw;
+    set FACTURADO_rawlines;
+    length 
+        poliza            $34
+        siniestro         $40
+        reclam            $20
+        fec_estatus_c     $10
+        estatus           $20
+        factura           $23
+        fec_fact_c        $10
+        rfc_pres          $20
+        prestador         $99
+        t_prest           $20
+        servicio          $50
+        monto_fact_c      $20
+        iva_c             $20
+        isr_c             $20
+        paciente          $80
+        alta_c            $10
+        fec_nac_c         $10
+        sexo              $10
+        edad_c            $10
+        t_pago            $20
+        deducible_c       $20
+        coaseguro_c       $20
+        mont_rec_c        $20
+        mont_aut_c        $20
+        concepto          $80
+        d_concep          $80
+        fec1gto_c         $10
+        fec_reg_c         $10
+        CoasHosp_c        $20
+        CoasFarm_c        $20
+        CoasLab_c         $20
+        CveEnfe           $35
+        FolioFiscal       $34
+        PorcISR_c         $20
+        NumAtencion       $25
+        NumFolio          $20
+        NumDictamen       $20
+        RfcFacturaCLL     $20
+        NumFacturaCLL     $20
+        FecFacturaCLL_c   $10
+        FecMinDictamen_c  $10
+        FecFactura_g_c    $10
+        TipoAut           $20
+        FechaDictamen_c   $10
+    ;
+
+		array c{44} $200 col1-col44;
+		do i=1 to 44;
+		    c[i] = compress(scan(line, i, ','), '"'); /* quita comillas */
+		end;
+
+
+    /* mapear */
+    poliza            = col1;
+    siniestro         = col2;
+    reclam            = col3;
+    fec_estatus_c     = col4;
+    estatus           = col5;
+    factura           = col6;
+    fec_fact_c        = col7;
+    rfc_pres          = col8;
+    prestador         = col9;
+    t_prest           = col10;
+    servicio          = col11;
+    monto_fact_c      = col12;
+    iva_c             = col13;
+    isr_c             = col14;
+    paciente          = col15;
+    alta_c            = col16;
+    fec_nac_c         = col17;
+    sexo              = col18;
+    edad_c            = col19;
+    t_pago            = col20;
+    deducible_c       = col21;
+    coaseguro_c       = col22;
+    mont_rec_c        = col23;
+    mont_aut_c        = col24;
+    concepto          = col25;
+    d_concep          = col26;
+    fec1gto_c         = col27;
+    fec_reg_c         = col28;
+    CoasHosp_c        = col29;
+    CoasFarm_c        = col30;
+    CoasLab_c         = col31;
+    CveEnfe           = col32;
+    FolioFiscal       = col33;
+    PorcISR_c         = col34;
+    NumAtencion       = col35;
+    NumFolio          = col36;
+    NumDictamen       = col37;
+    RfcFacturaCLL     = col38;
+    NumFacturaCLL     = col39;
+    FecFacturaCLL_c   = col40;
+    FecMinDictamen_c  = col41;
+    FecFactura_g_c    = col42;
+    TipoAut           = col43;
+    FechaDictamen_c   = col44;
+
+    drop col1-col44 line i;
+run;
+
+
+/* === 3. Conversión final: fechas y numéricos === */
+data FACTURADO;
+    set FACTURADO_raw;
+
+    format fec_estatus fec_fact alta fec_nac fec1gto fec_reg
+           FecFacturaCLL FecMinDictamen FecFactura_g FechaDictamen ddmmyy10.;
+
+    /* Fechas */
+    if fec_estatus_c    not in ("", "?") then fec_estatus   = input(fec_estatus_c, ddmmyy10.);
+    if fec_fact_c       not in ("", "?") then fec_fact      = input(fec_fact_c, ddmmyy10.);
+    if alta_c           not in ("", "?") then alta          = input(alta_c, ddmmyy10.);
+    if fec_nac_c        not in ("", "?") then fec_nac       = input(fec_nac_c, ddmmyy10.);
+    if fec1gto_c        not in ("", "?") then fec1gto       = input(fec1gto_c, ddmmyy10.);
+    if fec_reg_c        not in ("", "?") then fec_reg       = input(fec_reg_c, ddmmyy10.);
+    if FecFacturaCLL_c  not in ("", "?") then FecFacturaCLL = input(FecFacturaCLL_c, ddmmyy10.);
+    if FecMinDictamen_c not in ("", "?") then FecMinDictamen= input(FecMinDictamen_c, ddmmyy10.);
+    if FecFactura_g_c   not in ("", "?") then FecFactura_g  = input(FecFactura_g_c, ddmmyy10.);
+    if FechaDictamen_c  not in ("", "?") then FechaDictamen = input(FechaDictamen_c, ddmmyy10.);
+
+    /* ISR */
+    if PorcISR_c not in ("", "?") then PorcISR = input(compress(PorcISR_c, '%'), best12.);
+
+    /* Montos */
+    monto_fact = input(monto_fact_c, best12.);
+    iva        = input(iva_c, best12.);
+    isr        = input(isr_c, best12.);
+    deducible  = input(deducible_c, best12.);
+    coaseguro  = input(coaseguro_c, best12.);
+    mont_rec   = input(mont_rec_c, best12.);
+    mont_aut   = input(mont_aut_c, best12.);
+    CoasHosp   = input(CoasHosp_c, best12.);
+    CoasFarm   = input(CoasFarm_c, best12.);
+    CoasLab    = input(CoasLab_c, best12.);
+
+    /* Edad */
+    if edad_c not in ("", "?") then edad = input(edad_c, best12.);
+
+    /* Conversiones numéricas adicionales */
+    siniestro_n = input(siniestro, best12.);
+    reclam_n    = input(reclam,    best12.);
+    CveEnfe_n   = input(CveEnfe,   best12.);
+
+    /* Limpiar: eliminar auxiliares y quedarnos solo con las finales */
+    drop monto_fact_c iva_c isr_c
+         alta_c fec_nac_c edad_c deducible_c coaseguro_c mont_rec_c mont_aut_c
+         fec1gto_c fec_reg_c CoasHosp_c CoasFarm_c CoasLab_c
+         FecFacturaCLL_c FecMinDictamen_c FecFactura_g_c
+         FechaDictamen_c fec_estatus_c	fec_fact_c
+         siniestro reclam CveEnfe PorcISR_c /* borrar las char originales */
+         _:c;
+    rename siniestro_n = siniestro
+           reclam_n    = reclam
+           CveEnfe_n   = CveEnfe;
+run;
+
+
+/* === 4. Validación rápida === */
+proc contents data=FACTURADO; run;
+proc print data=FACTURADO (obs=10);run;
+
+
+data FacturacionTMP;
+  set insumos1.FACTURADO;
+  if  '01JAN2020'd <= fec_reg <= '30JUN2025'd;
+run;
+
+
+proc append base=FacturacionTMP data=work.FACTURADO force;
+run;
+
+
+data FacturacionTMP;
+set FacturacionTMP;
+
+/***factura sigame por factura de CLL*****/
+IF factura='' then factura=NumFacturaCLL;
+
+/***RFC de sigame por rfc de CLL*****/
+IF rfc_pres='' then rfc_pres=RfcFacturaCLL;
+
+
+/***fecha de factura por fecha de factura de CLL*****/
+IF fec_fact='' then fec_fact=FecFacturaCLL;
+
+IF t_prest='' then t_prest=servicio;
+run;
+
+
+
+data catalogo_familia;
+	    length t_prest $100 familia_final_h $20;
+	    infile datalines dsd dlm='|' truncover;
+	    input t_prest :$100. familia_final_h :$20.;
+	datalines;
+	"CASAS DE ORTOPEDIA"|"OTROS"
+	"CENTRAL DE INFUSION"|"OTROS"
+	"CENTRO DE MEZCLAS"|"OTROS"
+	"CENTROS DE REHABILITACION"|"OTROS"
+	"CIRUGIA DE CORTA ESTANCIA"|"OTROS"
+	"CIRUGIA OFTALMOLOGICA"|"OTROS"
+	"ENFERMERAS"|"OTROS"
+	"EQUIPO DE ORTOPEDIA"|"OTROS"
+	"EQUIPO E INSUMOS HOSPITALARIOS"|"OTROS"
+	"EQUIPO E INSUMOS QUIRURGICOS"|"OTROS"
+	"EQUIPO TIPO HOSPITAL Y APARATOS"|"OTROS"
+	"ESTUDIOS MOLECULARES"|"OTROS"
+	"FUNERARIAS"|"OTROS"
+	"OPTICA"|"OTROS"
+	"RENTA DE EQUIPO TIPO HOSPITAL"|"OTROS"
+	"TERAPIA INTENSIVA"|"OTROS"
+	"TRANSFUSIONES SANGUINEAS"|"OTROS"
+	"UNIDAD DE HEMODIALISIS"|"OTROS"
+	"UNIDAD DE RADIOTERAPIA"|"OTROS"
+	"UNIDAD ONCOLOGICA"|"OTROS"
+	"HOME CARE"|"OTROS" 
+	"NO VALIDO"|"ND" 
+	;
+	run;
+
+data facturacion_clean;
+	    set FacturacionTMP;
+	    length familia $50.;
+
+	    /* Si el RFC indica internacional, se asigna directamente */
+	    if substr(upcase(rfc_pres), 1, 3) in ("EXT",'EUA', "INT") then do;
+	        familia = "INTERNACIONAL";
+	    end;
+	    else do;
+	        /* Inicializa búsqueda en catálogo */
+	        if _n_ = 1 then do;
+	            declare hash cat(dataset:'catalogo_familia');
+	            cat.defineKey('t_prest');
+	            cat.defineData('familia_final_h');
+	            cat.defineDone();
+	        end;
+
+	        rc = cat.find();
+
+	        if rc = 0 then do;
+	            familia = familia_final_h;
+	        end;
+	        else do;
+	            /* HOMOLOGACIONES POR GRUPOS */
+	            if upcase(t_prest) in ("FARMACIA", "FARMACIAS") then familia = "FARMACIA";
+	            else if upcase(t_prest) in ("LABORATORIO", "LABORATORIOS", "GABINETE") then familia = "LABORATORIO Y GABINETE";
+	            else if upcase(t_prest) in ("GRUPOS MEDICOS", "MEDICOS") then familia = "MEDICOS";
+	            else if upcase(t_prest) in ("HOSPITAL", "HOSPITALES","CHECK UP") then familia = "HOSPITAL";
+	            else if upcase(t_prest) = "NO VALIDO" then familia = "ND";
+	        end;
+	    end;
+
+	    drop rc familia_final_h;
+	run;
+
+	/* 1. Limpieza inicial */
+	data facturacion_clean;
+	    set facturacion_clean;
+	    drop concepto d_concep;
+	run;
+
+	/* 2. Totalizar mont_aut y otras sumatorias por reclam */
+	proc sql;
+	    create table montos_totalizados as
+	    select 
+	        reclam,
+	        sum(mont_aut) as mont_aut_total,
+	        sum(deducible) as deducible_total,
+	        sum(coaseguro) as coaseguro_total,
+	        sum(mont_rec) as mont_rec_total,
+	        sum(iva) as iva_total,
+	        sum(isr) as isr_total
+	    from facturacion_clean
+	    group by reclam;
+	quit;
+
+	/* 3. Separar PD, R y los demás */
+	data PD R Otros;
+	    set facturacion_clean;
+	    if t_pago = "PD" then output PD;
+	    else if t_pago = "R" then output R;
+	    else output Otros;
+	run;
+
+	/* 4. PD: dejar solo el primer registro por reclam */
+	proc sort data=PD;
+	    by reclam;
+	run;
+
+	data PD_primero;
+	    set PD;
+	    by reclam;
+	    if first.reclam;
+	run;
+
+/* 2) Conteos totales por reclam (incluyen líneas con mont_aut=0) */
+proc sql;
+  create table dist_por_reclam as
+  select 
+      reclam,
+      count(distinct t_prest)    as num_tprest,
+      count(distinct prestador)  as num_prestador,
+      count(distinct rfc_pres)   as num_rfc
+  from R
+  group by reclam;
+quit;
+
+/* 3) Familias con monto positivo y familia candidata */
+proc sql;
+  create table familia_monto_positivo as
+  select 
+      reclam,
+      /* combos por t_prest con $ */
+      count(distinct case when mont_aut > 0 then upcase(t_prest) end)  as num_combos,
+      /* familias distintas con $ */
+      count(distinct case when mont_aut > 0 then upcase(familia)  end) as num_familias_pos,
+      /* una familia candidata (si sólo hay una con $) */
+      max(case when mont_aut > 0 then familia end)                     as familia_con_monto length=50
+  from R
+  group by reclam;
+quit;
+
+/* 4) Prestadores y RFC con monto positivo */
+proc sql;
+  create table prest_rfc_monto_positivo as
+  select 
+      reclam,
+      count(distinct case when mont_aut > 0 then prestador end) as num_prest_con_monto,
+      count(distinct case when mont_aut > 0 then rfc_pres  end) as num_rfc_con_monto,
+      max(case when mont_aut > 0 then prestador end)           as prestador_con_monto length=100,
+      max(case when mont_aut > 0 then rfc_pres  end)           as rfc_con_monto      length=20
+  from R
+  group by reclam;
+quit;
+
+/* 5) Flag: ¿existe algún monto positivo en el reclam? */
+proc sql;
+  create table pos_flags as
+  select reclam,
+         max(case when mont_aut > 0 then 1 else 0 end) as hay_monto_pos
+  from R
+  group by reclam;
+quit;
+
+/* 6) Elegir 1 registro por reclam: el de mayor mont_aut (y si empata, el primero) */
+proc sort data=R;
+  by reclam descending mont_aut;
+run;
+
+data R_maximo;
+  set R;
+  by reclam;
+  if first.reclam;
+run;
+
+/* 7) Construcción de R_final con reglas:
+      - Si >1 RFC con $: FAMILIA_FINAL = "MAS DE UNA"
+      - Si >1 familia con $: "MAS DE UNA"
+      - Si no hay $ y hay >1 RFC total: "MAS DE UNA"
+      - Si hay exactamente 1 familia con $: esa familia
+      - Else: a.familia / "ND"
+      Prestador/RFC refinados análogos (con fallback cuando todo es 0)
+*/
+proc sql;
+  create table R_final as
+  select 
+      a.*,
+
+      /* ===== FAMILIA_FINAL ===== */
+      case 
+        when d.num_rfc_con_monto   > 1 then "MAS DE UNA"                  /* >1 RFC con $ */
+        when c.num_familias_pos    > 1 then "MAS DE UNA"                  /* >1 familia con $ */
+        when e.hay_monto_pos = 0 and b.num_rfc > 1 then "MAS DE UNA"      /* todos $=0 pero >1 RFC total */
+        when c.num_familias_pos    = 1 and not missing(c.familia_con_monto)
+             then c.familia_con_monto                                     /* única familia con $ */
+        when missing(a.familia) then "ND"
+        else a.familia
+      end as FAMILIA_FINAL length=50,
+
+      /* ===== PRESTADOR refinado ===== */
+      case 
+        when d.num_prest_con_monto > 1 then "MAS DE UNO"                   /* >1 prestador con $ */
+        when d.num_prest_con_monto = 1 then d.prestador_con_monto
+        when e.hay_monto_pos = 0 and b.num_prestador > 1 then "MAS DE UNO" /* todos $=0 pero >1 prestador total */
+        when missing(a.prestador) then "ND"
+        else a.prestador
+      end as prest_final length=100,
+
+      /* ===== RFC refinado ===== */
+      case 
+        when d.num_rfc_con_monto > 1 then "MAS DE UNO"                     /* >1 RFC con $ */
+        when d.num_rfc_con_monto = 1 then d.rfc_con_monto
+        when e.hay_monto_pos = 0 and b.num_rfc > 1 then "MAS DE UNO"       /* todos $=0 pero >1 RFC total */
+        when missing(a.rfc_pres) then "NI"
+        else a.rfc_pres
+      end as rfc_final length=20
+
+  from R_maximo                    as a
+  left join dist_por_reclam        as b on a.reclam = b.reclam
+  left join familia_monto_positivo as c on a.reclam = c.reclam
+  left join prest_rfc_monto_positivo as d on a.reclam = d.reclam
+  left join pos_flags              as e on a.reclam = e.reclam
+  ;
+quit;
+
+	/* 8. Unir todo de vuelta */
+	data facturacion_unida;
+	    set PD_primero R_final Otros;
+	run;
+
+	data facturacion_unida;
+	    set facturacion_unida;
+
+	    /* Si viene de PD o no se llenó en R_final, tomamos los valores originales */
+	    if missing(prest_final) then prest_final = prestador;
+	    if missing(rfc_final) then rfc_final = rfc_pres;
+		if missing(FAMILIA_FINAL) then FAMILIA_FINAL = familia;
+
+	run;
+
+	/* 9. Agregar totales */
+	proc sql;
+	    create table facturacion_final as
+	    select 
+	        a.*,
+	        b.mont_aut_total,
+	        b.deducible_total,
+	        b.coaseguro_total,
+	        b.mont_rec_total,
+	        b.iva_total,
+	        b.isr_total
+	    from facturacion_unida as a
+	    left join montos_totalizados as b
+	    on a.reclam = b.reclam;
+	quit;
+
+	data facturacion_final;
+	    set facturacion_final;
+
+	    /* Convertir RECLAM a texto de 9 dígitos con ceros a la izquierda */
+	    length soli $9;
+	    soli = put(reclam, z9.);
+
+	    /* Asegurar formato de POLIZA y SINIESTRO */
+	    poliza = strip(poliza);
+	    sini   = strip(put(siniestro, best.));
+
+	    /* Crear llaves igual que en SiniestrosAyE */
+	    llave  = catx('_', soli, poliza, sini);
+	    llave2 = catx('_', soli, poliza, sini, FACTURA);
+	    llaveNFD = catx('_', numatencion, numfolio, numdictamen);
+	run;
+
+	/* Crear tabla con solo los campos necesarios de autoprueba */
+	data autoprueba_llave;
+	    set autoprueba;
+	    length LG_FOLIO $70.;
+		LG_FOLIO = catx('_', LG, FOLIO, put(NumDictamen, 8.));
+	    keep LG_FOLIO LG Folio NumDictamen TipoAut PrestadorDict;
+	run;
+
+	proc sort data=autoprueba_llave nodupkey out=autoprueba_llaveU;
+	    by LG_FOLIO;
+	run;
+
+	/* Unión LEFT JOIN para traer PrestadorDict */
+	proc sql;
+	    create table FacturacionConPrestador as
+	    select 
+	        a.*,
+	        b.PrestadorDict,
+			b.LG as NumAtencion,
+			b.Folio as NumFolio,
+			b.NumDictamen,
+			b.TipoAut
+	    from facturacion_final as a
+	    left join autoprueba_llaveU as b
+	        on a.llaveNFD = b.LG_FOLIO;
+	quit;
+
+
+
+	/* Paso 3: Hacer el join con siniestros */
+	proc sql;
+	  create table AyE_Facturacion as
+	  select 
+	         a.*,
+			 b.reclam,
+			 b.PrestadorDict,
+			 b.NumAtencion,
+			 b.NumFolio,
+			 b.NumDictamen,
+			 b.TipoAut,
+	         b.factura,
+	         b.prest_final,
+	         b.servicio, 
+	         b.t_pago,
+	         b.rfc_final,
+	         b.fec_fact,
+	         b.FAMILIA_FINAL,
+	         b.mont_aut,    
+			 b.RfcFacturaCLL,
+			 b.NumFacturaCLL,
+			 b.FecFacturaCLL,
+			 b.FechaDictamen, 
+	         /* Fecha original */
+	         b.FecMinDictamen,
+	         /* Fecha en formato yyyymmdd sin guiones */
+	         case 
+	           when b.FecMinDictamen is not null 
+	           then put(b.FecMinDictamen, yymmddn8.) 
+	           else ""
+	         end as fecAutorizacion length=8,
+
+	         case 
+	           when b.fec_fact is not null 
+	           then put(b.fec_fact, yymmddn8.) 
+	           else ""
+	         end as fecha_factura length=8,
+
+	         case 
+	           when b.FecFacturaCLL is not null 
+	           then put(b.FecFacturaCLL, yymmddn8.) 
+	           else ""
+	         end as fecha_factura2 length=8
+	  from historico_Siniestros_ae as a
+	  left join FacturacionConPrestador as b
+	    on a.soli = b.soli;
+	quit;
+
+/***sacar las dos colummas t_prest	servicio y de estas 
+	sacar cuantos nulos 
+	**/
+
+
+data AyE_Facturacion_llave;
+	set AyE_Facturacion;
+	  length fecha_factura_final $8;
+  /* Prioriza fecha_factura; si viene vacía usa fecha_factura2 */
+  fecha_factura_final = coalescec(strip(fecha_factura), strip(fecha_factura2));
+
+  llaveMXP = catx('_',soli);
+run;
+
+proc sql;
+  create table claves_duplicadas as
+  select llave, count(*) as num_veces
+  from AyE_Facturacion_llave
+  group by llave
+  having count(*) > 1;
+quit;
+
+
+
+/*===================== Catalogo Terminados ===================== */
+
+proc sql;
+	create table Cat_terminados as 
+	Select DISTINCT * from hisini3.cat_terminados;
+quit;
+
+data catTerminados_llave;
+    set Cat_terminados;
+    llaveMXP = catx('_', FOLSIGAME);
+    where find(MXP, 'MXP') > 0; /* Filtra registros donde M contiene 'MXP' */
+run;
+
+
+PROC SQL;
+	CREATE TABLE CAT_TERMINADOSUnion as 
+	select distinct a.*, b.MXP_CAT
+	from catTerminados_llave AS a
+	INNER  join WORK.MXP_CAT_UNICO as b
+	on a.MXP = b.MXP_CAT;
+quit;
+
+/* Ordena los datos por llaveMXP y otra variable que defina prioridad (ejemplo: fecha) */
+proc sort data=WORK.CAT_TERMINADOSUnion out=sorted_union;
+    by llaveMXP ANIOMES; /* ajusta 'fecha' a tu variable de orden */
+run;
+
+/* Data step para conservar solo el primer registro por llaveMXP */
+data solo_primerMXP;
+    set sorted_union;
+    by llaveMXP;
+    if first.llaveMXP; /* solo el primer registro de cada grupo */
+run;
+
+/* Después, haces el merge con la tabla original */
+proc sql;
+    create table AyE_Facturacion_MXP as 
+    select a.*, b.MXP, b.MXP_CAT
+    from AyE_Facturacion_llave as a
+    left join solo_primerMXP as b
+    on a.llaveMXP = b.llaveMXP;
+quit;
+
+
+
+proc sql;
+    update AyE_Facturacion_MXP
+    set 
+        rfc_final = coalesce(rfc_final, RfcFacturaCLL),
+        factura   = coalesce(factura,   NumFacturaCLL);
+quit;
+
+proc sql;
+    create table conteo_llaveMXP as
+    select llaveMXP, count(*) as conteo, count(distinct MXP) as distinct_mxp
+    from WORK.AyE_Facturacion_MXP
+    group by llaveMXP
+    having count(*) > 1 and calculated distinct_mxp > 1
+    order by conteo desc;
+quit;
+
+/**
+ "Este código se comporta como un cursor porque recorre uno por uno los registros del catálogo (factura)
+  comparando contra el registro actual. Y al mismo tiempo, internamente simula un CASE, 
+  porque evalúa múltiples condiciones de coincidencia en las columnas de nomenclatura para determinar cuál RFC asignar."
+**/
+
+
+/*===================== Catálogo FACTURA (nomenclaturas) =====================*/
+/* Incluye RFC genérico del catálogo (columna RFC) y ordena por prefijo más largo */
+data catalogo_nom; 
+  set factura(keep=RFC RFC_HISTSINI Sucursales Nomenclatura1-Nomenclatura4);
+  length NOM $100 Sucursales_cat $200 RFC_gen_fact $13;
+  array nomv[4] $ Nomenclatura1-Nomenclatura4;
+
+  RFC_gen_fact = upcase(strip(RFC));
+  do idx=1 to 4;
+    NOM = upcase(strip(nomv[idx]));
+    if not missing(NOM) then do;
+      Sucursales_cat = strip(compbl(Sucursales));
+      output;
+    end;
+  end;
+  keep RFC_gen_fact RFC_HISTSINI Sucursales_cat NOM;
+run;
+
+data catalogo_nom; set catalogo_nom; len_nom = length(NOM); run;
+proc sort data=catalogo_nom; by descending len_nom NOM; run;
+
+/* RFC "genéricos" = todos los RFC del catálogo FACTURA (mantenemos tu enfoque actual) */
+proc sql;
+  create table rfc_genericos as
+  select distinct upcase(strip(RFC)) as RFC_GEN length=13
+  from factura
+  where not missing(RFC);
+quit;
+
+/*===================== Match con regla + preferencia por "marca" =====================*/
+data AyE_FacturacionMatch;
+  set AyE_Facturacion_MXP;
+
+  length rfc_bien $13 Sucursales_bien $200;
+  length rfc_final_u $13 MXP_KEY $80;
+  length es_generico 3 fact_txt $200;
+  length Sucursales_MXP $200.;
+  /* NUEVO: banderas */
+  length factura_vacia fact_nom_ok 3;
+  factura_vacia = 0;
+  fact_nom_ok   = 0;
+
+  rfc_bien        = "";
+  Sucursales_bien = "";
+
+  /* Normaliza RFC_FINAL y FACTURA */
+  rfc_final_u = upcase(strip(rfc_final));
+  fact_txt    = strip(vvalue(factura));   /* por si viene numérica */
+  if missing(fact_txt) then factura_vacia = 1;
+
+  /*---------------- Hashes ----------------*/
+  if _n_=1 then do;
+    declare hash hgen(dataset:'rfc_genericos');
+    hgen.defineKey('RFC_GEN');
+    hgen.defineDone();
+
+    declare hash hmxp(dataset:'mxp_cat_unico(keep=MXP_CAT RFC_HISTSINI Sucursales_MXP)');
+    hmxp.defineKey('MXP_CAT');
+    hmxp.defineData('RFC_HISTSINI','Sucursales_MXP');
+    hmxp.defineDone();
+  end;
+
+  length RFC_GEN $13;
+  RFC_GEN   = rfc_final_u;
+  es_generico = (hgen.check()=0) or (rfc_final_u in ("XAXX010101000","XEXX010101000"));
+
+  /*================ FACTURA ================*/
+  if es_generico then do;
+    length marca3 $3;
+    marca3 = substr(rfc_final_u,1,3);
+
+    /* 1) NOM + misma marca */
+    do _i_ = 1 to _nobs_nom_ until (not missing(rfc_bien));
+      set catalogo_nom point=_i_ nobs=_nobs_nom_;
+      if upcase(substr(fact_txt,1,len_nom)) = NOM 
+         and substr(RFC_gen_fact,1,3) = marca3 then do;
+        rfc_bien        = RFC_HISTSINI;
+        Sucursales_bien = Sucursales_cat;
+        fact_nom_ok     = 1;
+        leave;
+      end;
+    end;
+
+    /* 2) NOM sin marca */
+    if missing(rfc_bien) then do;
+      do _i_ = 1 to _nobs_nom_ until (not missing(rfc_bien));
+        set catalogo_nom point=_i_ nobs=_nobs_nom_;
+        if upcase(substr(fact_txt,1,len_nom)) = NOM then do;
+          rfc_bien        = RFC_HISTSINI;
+          Sucursales_bien = Sucursales_cat;
+          fact_nom_ok     = 1;
+          leave;
+        end;
+      end;
+    end;
+
+    /* Limpieza si no hubo match NOM */
+    if fact_nom_ok = 0 then call missing(NOM, Sucursales_cat, RFC_gen_fact);
+  end;
+
+  /*================ MXP (siempre aplicable) ================*/
+  if missing(rfc_bien) and not missing(MXP) then do;
+    MXP_KEY = strip(MXP);
+    if hmxp.find(key:MXP_KEY)=0 then do;
+      rfc_bien        = RFC_HISTSINI;
+      Sucursales_bien = strip(compbl(Sucursales_MXP));
+    end;
+  end;
+
+  /*================ Fallbacks ================*/
+  if missing(rfc_bien) and not missing(rfc_final) then rfc_bien = rfc_final;
+  if missing(Sucursales_bien) then Sucursales_bien = strip(compbl(prest_final));
+
+  drop _i_ len_nom RFC_GEN MXP_KEY marca3 fact_txt;
+run;
+
+/* 1) Normaliza clave para el join catálogo  facturación */
+data AyE_FacturacionMatch;
+  set AyE_FacturacionMatch;
+  length rfc_bien $13 rfc_bien_key $40 Sucursales_bien $200;
+  rfc_bien_key = upcase(compress(strip(rfc_bien),,'sp'));
+run;
+
+/* 2) Une contra el catálogo por la CLAVE normalizada */
+proc sql;
+  create table _join_cat as
+  select 
+      a.*,
+      b.CvePrestador,
+      b.CvePrestador_key,
+      b.NombreComun,
+      b.TipoPrest,
+      b.NH,
+      b.GamaHospDesc,
+      b.Ciudad,
+      b.Estado,
+      b.Familia as FAMILIA_CAT,
+      b.VIGENCIA
+  from AyE_FacturacionMatch as a
+  left join Final_Set as b
+    on a.rfc_bien_key = b.CvePrestador_key
+  ;
+quit;
+
+/* 3) Construye los CAMPOS FINALES con preferencia CATÁLOGO  FACTURADO */
+data FINAL_FINAL;
+  length 
+    RFC_FINAL         $13
+    SUCURSALES_FINAL  $200
+    FAMILIA_FINAL     $50
+  ;
+  set _join_cat;
+
+  RFC_FINAL        = coalescec(strip(CvePrestador)  , strip(rfc_bien)       , 'NI');
+  SUCURSALES_FINAL = coalescec(strip(NombreComun)   , strip(Sucursales_bien), 'ND');
+  FAMILIA_FINAL    = coalescec(strip(FAMILIA_CAT)   , strip(FAMILIA_FINAL)  , 'ND');
+
+  SUCURSALES_FINAL = strip(compbl(SUCURSALES_FINAL));
+run;
+
+/* 4) Versión con regla NI mejorada */
+data FINAL_FINAL2;
+  length 
+    RFC_FINAL         $15
+    SUCURSALES_FINAL  $200
+    FAMILIA_FINAL     $50
+  ;
+
+  if _n_=1 then do;
+    declare hash hgen(dataset:'rfc_genericos');
+    hgen.defineKey('RFC_GEN');
+    hgen.defineDone();
+  end;
+
+  set _join_cat;
+
+  /* Base coalesce */
+  length _rfc_coal $15 _suc_coal $200 _fam_coal $50;
+  _rfc_coal = coalescec(strip(CvePrestador) , strip(rfc_bien)       , 'NI');
+  _suc_coal = coalescec(strip(NombreComun)  , strip(Sucursales_bien), 'ND');
+  _fam_coal = coalescec(strip(FAMILIA_CAT)  , strip(FAMILIA_FINAL)  , 'ND');
+
+  /* RFC genérico */
+  length rfc_final_u_up $13 RFC_GEN $13;
+  rfc_final_u_up = upcase(strip(rfc_final_u));
+  RFC_GEN        = rfc_final_u_up;
+  length es_generico 3;
+  es_generico = (hgen.check()=0) or (rfc_final_u_up in ("XAXX010101000","XEXX010101000"));
+
+  /* Marca base para sucursal NI */
+  length _w1 _w2 $60 _marca_base $120;
+  _w1 = upcase(scan(prest_final,1,' '));
+  _w2 = upcase(scan(prest_final,2,' '));
+  if not missing(_w1) and not missing(_w2) then _marca_base = catx(' ', _w1, _w2);
+  else _marca_base = _w1;
+
+  /* === Reglas NI === */
+  if es_generico 
+     and (factura_vacia = 1 or fact_nom_ok = 0) then do;
+
+    if length(rfc_final_u_up) >= 12 then
+      _rfc_coal = cats(substr(rfc_final_u_up,1,12),'NI');
+    else
+      _rfc_coal = cats(rfc_final_u_up,'NI');
+
+    if not missing(_marca_base) then
+      _suc_coal = catx(' ', upcase(strip(_marca_base)), 'NI');
+    else
+      _suc_coal = 'NI';
+  end;
+
+  /* Asignar finales */
+  RFC_FINAL        = strip(_rfc_coal);
+  SUCURSALES_FINAL = strip(compbl(_suc_coal));
+  FAMILIA_FINAL    = _fam_coal;
+
+  drop _rfc_coal _suc_coal _fam_coal _w1 _w2 _marca_base 
+       rfc_final_u_up RFC_GEN es_generico;
+run;
+
+
+/* 1. Tabla auxiliar: sucursal única por RFC */
+proc sql;
+  create table sucursal_unica as
+  select RFC_FINAL,
+         /* Prioriza sucursal distinta de NI/ND */
+         coalesce(
+           max(case when SUCURSALES_FINAL not in ('NI','ND') 
+                    then SUCURSALES_FINAL end),
+           max(SUCURSALES_FINAL)
+         ) as SUCURSALES_FINAL length=200
+  from FINAL_FINAL2
+  group by RFC_FINAL;
+quit;
+
+/* 2. Reemplazar en la tabla completa */
+proc sql;
+  create table FINAL_FINAL3 as
+  select 
+      a.*,
+      b.SUCURSALES_FINAL as SUCURSALES_FINAL_UNICA
+  from FINAL_FINAL2 as a
+  left join sucursal_unica as b
+    on a.RFC_FINAL = b.RFC_FINAL;
+quit;
+
+/* 3. Opcional: si quieres sobreescribir la columna SUCURSALES_FINAL con la unificada */
+data FINAL_FINAL3;
+  set FINAL_FINAL3;
+  drop SUCURSALES_FINAL;
+  rename SUCURSALES_FINAL_UNICA = SUCURSALES_FINAL;
+run;
+
+
+/***ASIGNACION DE POLVIG****/
+proc sql;
+  create table SINACSI as 
+  select  * ,
+      cats(numrecla, '_', ASEGURADO) as llaveHISINI
+  from SNACTMP.BASE_SINAC2509;
+quit;
+
+proc sql;
+  create table sinacsi_dedup as
+  select llaveHISINI,
+         max("Poliza Vigente"n) as Poliza_Vigente,
+		 max(fecha_InicioV) as fecha_InicioV,
+		 max(fecha_finV) as fecha_finV/* o max(FechaPago), según negocio */
+  from sinacsi
+  group by llaveHISINI;
+quit;
+
+
+data FINAL_FINALPOLVIG;
+    set FINAL_FINAL3;
+
+	    /* Crear la llave combinada de numrecla y ASEGURADO */
+    /* Convertir 'soli' a numérico si es posible */
+    soli_num = input(soli, 10.); 
+	llaveHISINI = cats(soli_num, '_', AFECTADO);
+run;
+
+
+proc sql;
+    create table HISINIPOLVIG_SINACSI AS
+    select a.*, b.Poliza_Vigente, b.fecha_InicioV,b.fecha_finV
+    from FINAL_FINALPOLVIG as a
+    left join work.sinacsi_dedup as b
+        on a.llaveHISINI = b.llaveHISINI;
+quit;
+
+/* Elimina todas las tablas paso excepto la final */
+proc datasets lib=work nolist;
+  delete 
+    T_REDPRES2505_n T_REDPRES2505_fix FACTURA MXP MXP_CAT MXP_CAT_UNICO RFC_PROPIO 
+    NoVigentes NoVigentes_Clean_n NoVigentes_Clean_fix 
+    NoVigentes_Unicos_n Vigentes NoVigentesU Final_Set
+    autoprueba FacturacionTMP catalogo_familia facturacion_clean
+    montos_totalizados PD R Otros PD_primero dist_por_reclam 
+    familia_monto_positivo prest_rfc_monto_positivo pos_flags 
+    R_maximo R_final facturacion_unida facturacion_final 
+    autoprueba_llave autoprueba_llaveU FacturacionConPrestador 
+    AyE_Facturacion AyE_Facturacion_llave claves_duplicadas 
+    Cat_terminados catTerminados_llave CAT_TERMINADOSUnion 
+    sorted_union solo_primerMXP AyE_Facturacion_MXP conteo_llaveMXP
+    catalogo_nom rfc_genericos AyE_FacturacionMatch _join_cat 
+    FINAL_FINAL FINAL_FINAL2 SINACSI sinacsi_dedup FINAL_FINALPOLVIG
+  ;
+quit;
+
+
+
+
+
+/***********************************************ASIGNACION DE POILVIG2 Y POLVIG3********************************************************************/
+
+
+/* ===================== VARIABLES AUTOMATIZADAS ===================== */
+%let insumos1 = insumos1;              /* Librería donde están las tablas */
+/* ===================== VARIABLES AUTOMATIZADAS ===================== */
+/* Librería donde están las tablas */
+%let fecha_inicio = '01JAN2022'd; /* Fecha mínima de vigencia */
+%let fecha_fin    = '30SEP2025'd; /* Fecha máxima de corte */
+
+
+/* ===================== VARIABLES DE CONTROL ===================== */
+%let fecha_corte_min = 20220101;   /* Fecha mínima de inicio (inclusive) */
+%let fecha_corte_max = 20250930;   /* Fecha máxima de fin (inclusive) */
+
+
+/***
+1. Agarrar en base soli del hisini viejo los campos que me hagan falta ini vigencia y fin de vigencia
+2. Nuevo proceso aplica lo que se aplica en SINAC
+**/
+
+
+
+
+/* ===================== CARGA Y FILTRO DE POLCOL_COMPLETA ===================== */
+data nueva_POLCOL;
+    set &insumos1..POLCOL_COMPLETA;
+    poliza = compress(cve_pol); /* Crear campo limpio de póliza */
+
+    /* Filtrar vigencias dentro del rango */
+    if Fec_Inicio <= &fecha_fin and Fec_Vigencia >= &fecha_inicio;
+run;
+
+
+
+/* ===================== CARGA Y FILTRO DE POLIND_COMPLETA ===================== */
+data nueva_polind;
+    set &insumos1..polind_completa;
+
+    /* Filtrar vigencias dentro del rango */
+    if FechaInicioVig <= &fecha_fin and FechaFinVig >= &fecha_inicio;
+run;
+
+
+
+
+
+/* ===================== POLCOMP - nueva_polcom ===================== */
+data nueva_polcom;
+    set &insumos1..POLCOMP;
+    if inivig <= "&fecha_corte_max" and finvig >= "&fecha_corte_min";
+run;
+
+/* ===================== POLCOM_EDU_V2 - nueva_polcom_edu_v2 ===================== */
+data nueva_polcom_edu_v2;
+    set &insumos1..polcom_edu_v2;
+    if Fecini <= "&fecha_corte_max" and Fecfin >= "&fecha_corte_min";
+run;
+
+
+/* ===================== 2. Crear tabla de canceladas ===================== */
+/**Se agrega una tabla de polizas canceladas para que no sean ocupadas en el proceso.**/
+proc sql;
+create table CANCELADAS as select distinct
+	poliza
+FROM WORK.NUEVA_POLCOL
+WHERE compress(ESTATUSPOL) EQ "CANCELADA"
+ORDER BY 1;
+quit;
+
+proc sql;
+	create table AYE_FACTURACIONMATCH3 as
+	
+	select * from WORK.HISINIPOLVIG_SINACSI;
+quit;
+
+
+data gmcdetpolhisALLAN;
+set INSUMOS1.T_GMCDETPOLHIS_202509
+;run;
+
+proc sql;
+create table cat_tneg as
+select distinct compress(poliza) as poliza,compress(tneg) as tneg
+from gmcdetpolhisALLAN
+where tneg NE "";
+
+create table cat_pool_comp as
+select distinct poliza,pool
+from INSUMOS1.T_POOLSGER_202509 group by poliza;
+
+create table AYE_FACTURACIONMATCH3 as
+select a.*,b.tneg as tneg_edu, c.pool as pool_edu
+from AYE_FACTURACIONMATCH3 a 
+left join cat_tneg b on compress(a.poliza) = compress(b.poliza) 
+left join cat_pool_comp c on (a.poliza=c.Poliza);				
+quit;
+
+
+DATA AYE_FACTURACIONMATCH3;
+SET AYE_FACTURACIONMATCH3;
+
+IF TNEG_edu = '10'  THEN T_NEG_edu = "Admon Fondos Especiales";
+IF TNEG_edu in ('1','01')  THEN T_NEG_edu = "CASH FLOW";
+IF TNEG_edu in ('0','00')  THEN T_NEG_edu = "NORMAL";
+IF TNEG_edu in ('2','02')  THEN T_NEG_edu = "DIVIDENDOS";
+IF TNEG_edu in ('3','03')  THEN T_NEG_edu = "1ER EXCESO";
+IF TNEG_edu in ('4','04')  THEN T_NEG_edu = "2DO EXCESO";
+IF TNEG_edu in ('6','06')  THEN T_NEG_edu = "STOP LOSS";
+IF TNEG_edu in ('7','07')  THEN T_NEG_edu = "EPM";
+IF TNEG_edu in ('8','08')  THEN T_NEG_edu = "AUTOADMIN";
+IF TNEG_edu in ('9','09')  THEN T_NEG_edu = "C-Dividendos";
+IF TNEG_edu = '11'  THEN T_NEG_edu = "CT-Dividendos";
+
+
+if T_NEG_edu = "CASH FLOW"  and SR_ORIG = "GMC" then TCAR_EDU = "CASH FLOW";
+else if SR_ORIG = "GMC" then TCAR_EDU = "RIESGO";
+
+if POOL_EDU in ("G0575","G0602","M8983","M6144","G0601","M9672","M3387","M3140","M5634","M9391","G0465","N0941","M2224","M3008","N2264","G0533","N6168") then TCAR_EDU = "FRONTING";
+else if POOL_EDU in ("N1928","N4995","N0392") then TCAR_EDU ="FRONTING"; /* Solicitado por Adri dic2019. Jorge mayo2020, nadie respectivamente */         
+else if POOL_EDU in ("N1072") then TCAR_EDU="CASH FLOW";																	
+
+fecha_val=fecAutorizacion;
+
+fecha_val=SUBSTR(fecha_val,1,4)||SUBSTR(fecha_val,5,2)||SUBSTR(fecha_val,7,2);
+
+POL_HIBRIDA = POLIZA;
+run;
+
+
+/* ===================== Escalón 0 ===================== */
+proc sql;
+  create table AUXCOL0 as 
+  select distinct t1.*
+  from WORK.NUEVA_POLCOM_EDU_V2 t1
+  left join CANCELADAS t2
+    on strip(upcase(t1.poliza)) = strip(upcase(t2.poliza))
+  where t2.poliza is null
+    and strip(t1.poliza) ne "";
+quit;
+
+/* Construir llave en facturación */
+data AYE_FACTURACIONMATCH3;
+  length llave $220 afectado_norm $150;
+
+	set AYE_FACTURACIONMATCH3;
+
+  afectado_norm = upcase(strip(afectado));
+  afectado_norm = tranwrd(afectado_norm,'Ñ','N');
+  afectado_norm = tranwrd(afectado_norm,'Á','A');
+  afectado_norm = tranwrd(afectado_norm,'É','E');
+  afectado_norm = tranwrd(afectado_norm,'Í','I');
+  afectado_norm = tranwrd(afectado_norm,'Ó','O');
+  afectado_norm = tranwrd(afectado_norm,'Ú','U');
+  afectado_norm = prxchange('s/[^A-Z]+//', -1, afectado_norm);
+
+  llave = cats(strip(poliza), afectado_norm, strip(fec_nacafe));
+run;
+
+/* Ordenamos para merge */
+proc sort data=AYE_FACTURACIONMATCH3; by llave; run;
+proc sort data=AUXCOL0; by llave; run;
+
+/* Escalón 0: Join sin deduplicar */
+proc sql;
+  create table FACTURACION_Polvig3 as
+  select 
+      a.*,
+      b.poliza as poliza_aux,
+      b.fecini as ini_aux,
+      b.fecfin as fin_aux,
+      /* columnas de salida inicializadas */
+      "" as polvig3_EMI length=32,
+      "" as inivig3_EMI length=24,
+      "" as finvig3_EMI length=24,
+      "" as polvig_2   length=32,
+      "" as inivig_2   length=24,
+      "" as finvig_2   length=24,
+      "" as llave_cruce length=2
+  from AYE_FACTURACIONMATCH3 a
+  left join AUXCOL0 b
+    on a.llave = b.llave;
+quit;
+
+/* Asignación con fecAutorizacion */
+proc sql;
+  update FACTURACION_Polvig3
+  set 
+    llave_cruce = '0',
+    polvig3_EMI = compress(poliza_aux),
+    inivig3_EMI = compress(ini_aux),
+    finvig3_EMI = compress(fin_aux)
+  where compress(Poliza) ne ""
+   	  and ini_aux ne "" 
+      and fin_aux ne "" 
+    and fecAutorizacion between ini_aux and fin_aux;
+quit;
+
+/* Variante por fecha_factura */
+proc sql;
+  update FACTURACION_Polvig3
+  set 
+  	llave_cruce = '0',
+    polvig_2 = compress(poliza_aux),
+    inivig_2 = compress(ini_aux),
+    finvig_2 = compress(fin_aux)
+  where not missing(poliza_aux)
+    and not missing(ini_aux)
+    and not missing(fin_aux)
+    and fecha_factura_final between ini_aux and fin_aux;
+quit;
+
+
+/* Resumen escalón 0 */
+proc sql;
+  create table resumen_polvig3 as 
+  select coalesce(llave_cruce,'SIN_MATCH') as llave_cruce,
+         count(*) as cuenta
+  from FACTURACION_Polvig3
+  group by 1
+  order by 1;
+quit;
+
+
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* LLAVE_CRUCE 1 - Versión con polvig3_EMI y polvig_2 */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* ===========================
+   ESCALÓN 1 — LLAVE_CRUCE = 1
+   (EMI y FAC en ramas separadas)
+   =========================== */
+
+/* ===================================================== */
+/* 1) Limpiar restos del esc. 0 y preparar columnas de trabajo */
+/* ===================================================== */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* LLAVE_CRUCE 1 - Versión con polvig3_EMI y polvig_2 */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+
+/* ===========================
+   ESCALÓN 1 — LLAVE_CRUCE = 1
+   (EMI y FAC en ramas separadas)
+   =========================== */
+
+/* 1) Limpiar restos del esc. 0 y preparar columnas de trabajo */
+
+proc sql;
+    /* Borrar llaves/vigencias auxiliares del esc. 0 si quedaron */
+    alter table FACTURACION_Polvig3
+        drop llave, ini_aux, fin_aux;
+
+    /* Agregar auxiliares para esc. 1 */
+    alter table FACTURACION_Polvig3
+        add POL_HIBRIDA char(32),
+            polraiz     char(7),
+            llave       char(200),
+            llave1      char(300),   /* llave + fecAutorizacion */
+            llave2      char(300);   /* llave + fecha_factura_final */
+quit;
+
+proc sql;
+    /* Inicializar auxiliares */
+    update FACTURACION_Polvig3 set llave="", llave1="", llave2="";
+    update FACTURACION_Polvig3 set POL_HIBRIDA = POLIZA;
+
+    /* Regla de raíz por ramo */
+    update FACTURACION_Polvig3
+    set polraiz = substr(compress(POL_HIBRIDA),1,7)
+    where compress(sr_orig) in ("GMC","APC");
+
+    update FACTURACION_Polvig3
+    set polraiz = substr(compress(POL_HIBRIDA),1,6)
+    where compress(sr_orig) not in ("SAC","GMC","APC");
+
+    /* Llave base (solo para no asignados aún) */
+    update FACTURACION_Polvig3
+    set llave = compress(AFECTADO) || compress(FEC_NACAFE) || compress(polraiz)
+    where llave_cruce = "";
+
+    /* Llaves específicas por fecha (solo no asignados) */
+    update FACTURACION_Polvig3
+    set llave1 = compress(llave) || compress(fecAutorizacion)
+    where llave_cruce = "";
+
+    update FACTURACION_Polvig3
+    set llave2 = compress(llave) || compress(fecha_factura_final)
+    where llave_cruce = "";
+quit;
+
+/* 2) Preparar fuentes de póliza a nivel IND/COL y unificarlas */
+
+proc sql;
+    create table POLIND_RAIZ as
+    select distinct NOMBRECOMPLETO, POLIZACOMPLETA, FECHAINICIOVIG, FECHAFINVIG, EDAD, FECHANAC,
+           EstatusPol, FechaEstatus, csramo
+    from WORK.NUEVA_POLIND;
+
+    create table POLCOL_RAIZ as
+    select distinct Poliza, NOMBRE_COMPLETO, EDAD, FEC_NAC, FEC_INICIO, FEC_VIGENCIA, T_NEG, TCAR,
+           EstatusPol, FechaEstatus, csramo, pool
+    from WORK.NUEVA_POLCOL;
+quit;
+
+data POLCOL_RAIZ;
+
+set POLCOL_RAIZ(rename=(
+
+poliza          = POLIZACOMPLETA
+
+NOMBRE_COMPLETO = NOMBRECOMPLETO
+
+FEC_NAC         = FECHANAC
+
+FEC_INICIO      = FECHAINICIOVIG
+
+FEC_VIGENCIA    = FECHAFINVIG
+
+));
+
+FecEstatus = substr(put(FechaEstatus,DDMMYYn8.),5,4)||
+
+substr(put(FechaEstatus,DDMMYYn8.),3,2)||
+
+           substr(put(FechaEstatus,DDMMYYn8.),1,2);
+
+polraiz = compress(substr(POLIZACOMPLETA,1,7));
+
+run;
+
+data POLIND_RAIZ;
+
+set POLIND_RAIZ;
+
+FecEstatus = substr(put(FechaEstatus,DDMMYYn8.),5,4)||
+
+substr(put(FechaEstatus,DDMMYYn8.),3,2)||
+
+           substr(put(FechaEstatus,DDMMYYn8.),1,2);
+
+/* En IND se usa raíz de 6: conserva tu regla original */
+
+polraiz = compress(substr(POLIZACOMPLETA,1,6));
+
+run;
+
+/* Unificación IND+COL */
+
+data POLCOM_RAIZ;
+
+set POLCOL_RAIZ POLIND_RAIZ;
+
+run;
+
+/* Excluir raíz específica, como en tu script */
+
+data POLCOM_RAIZ;
+
+set POLCOM_RAIZ;
+
+if polraiz^='FW75100';
+
+run;
+
+/* 3) Agregar vigencias y llave (yyyymmdd char) */
+
+proc sql;
+
+alter table POLCOM_RAIZ add
+
+inivig char(24), 
+
+finvig char(24), 
+
+fecnac char(24), 
+
+llave  char(200);
+
+update POLCOM_RAIZ set inivig = substr(put(FECHAINICIOVIG,DDMMYYn8.),5,4)||
+
+substr(put(FECHAINICIOVIG,DDMMYYn8.),3,2)||
+
+                              substr(put(FECHAINICIOVIG,DDMMYYn8.),1,2);
+
+update POLCOM_RAIZ set finvig = substr(put(FECHAFINVIG,DDMMYYn8.),5,4)||
+
+substr(put(FECHAFINVIG,DDMMYYn8.),3,2)||
+
+                              substr(put(FECHAFINVIG,DDMMYYn8.),1,2);
+
+update POLCOM_RAIZ set fecnac = substr(put(FECHANAC,DDMMYYn8.),5,4)||
+
+substr(put(FECHANAC,DDMMYYn8.),3,2)||
+
+                              substr(put(FECHANAC,DDMMYYn8.),1,2);
+
+update POLCOM_RAIZ set llave = compress(NOMBRECOMPLETO) || compress(fecnac) || compress(polraiz);
+
+quit;
+
+/* 4) Tabla de fechas válidas (llave + ambas fechas) */
+
+proc sql;
+
+create table fechas_val as
+
+select distinct llave, fecAutorizacion, fecha_factura_final
+
+from FACTURACION_Polvig3
+
+where compress(llave) ne "";
+
+quit;
+
+/* 5) Quitar canceladas en la base de pólizas raíz */
+
+proc sql;
+
+create table AUXCOL1 as
+
+select distinct t1.*
+
+from POLCOM_RAIZ t1
+
+left join CANCELADAS t2
+
+on compress(t1.POLIZACOMPLETA)=t2.poliza
+
+where t2.poliza is null
+
+and compress(t1.POLIZACOMPLETA) ne "";
+
+quit;
+
+/* 6) Cruce con fechas_val y armado de candidatos EMI/FAC */
+
+proc sql;
+
+create table POLCOM_RAIZ_C as
+
+select a.*, b.fecAutorizacion, b.fecha_factura_final
+
+from AUXCOL1 a
+
+inner join fechas_val b
+
+on a.llave = b.llave;
+
+alter table POLCOM_RAIZ_C
+
+add Polvig_raiz_emi char(12),
+
+    Polvig_raiz_fac char(12),
+
+    llave1_emi      char(200),
+
+    llave1_fac      char(200);
+
+quit;
+
+/* Candidatos por autorización (EMI) y por factura (FAC) */
+
+proc sql;
+
+/* EMI: dentro de vigencia por fecAutorizacion */
+
+update POLCOM_RAIZ_C
+
+set Polvig_raiz_emi = POLIZACOMPLETA
+
+where compress(fecAutorizacion) ne ""
+
+and fecAutorizacion ge inivig 
+
+and fecAutorizacion lt finvig
+
+and compress(POLIZACOMPLETA) ne "";
+
+/* FAC: dentro de vigencia por fecha_factura_final */
+
+update POLCOM_RAIZ_C
+
+set Polvig_raiz_fac = POLIZACOMPLETA
+
+where compress(fecha_factura_final) ne ""
+
+and fecha_factura_final ge inivig 
+
+and fecha_factura_final lt finvig
+
+and compress(POLIZACOMPLETA) ne "";
+
+/* Llaves 1 específicas */
+
+update POLCOM_RAIZ_C set llave1_emi = compress(llave) || compress(fecAutorizacion);
+
+update POLCOM_RAIZ_C set llave1_fac = compress(llave) || compress(fecha_factura_final);
+
+quit;
+
+/* 7) Resolución por FecEstatus (EMI y FAC en paralelo) */
+
+/* --- EMI --- */
+
+proc sql;
+
+create table POLCOM_DES_VIG_EMI as
+
+select min(Polvig_raiz_emi) as Polvig_raiz, inivig, finvig, nombrecompleto, llave1_emi as llave1
+
+from POLCOM_RAIZ_C
+
+where compress(Polvig_raiz_emi) ne '' and fecAutorizacion le FecEstatus
+
+group by inivig, finvig, nombrecompleto, llave1_emi;
+
+create table POLCOM_DES_EMI as
+
+select max(Polvig_raiz_emi) as Polvig_raiz, inivig, finvig, nombrecompleto, llave1_emi as llave1
+
+from POLCOM_RAIZ_C
+
+where compress(Polvig_raiz_emi) ne '' and fecAutorizacion gt FecEstatus
+
+group by inivig, finvig, nombrecompleto, llave1_emi;
+
+quit;
+
+proc append base=POLCOM_DES_EMI data=POLCOM_DES_VIG_EMI force; run;
+
+proc sort data=POLCOM_DES_EMI(keep=Polvig_raiz inivig finvig llave1 nombrecompleto) out=POLCOM_DES_EMI;
+
+by llave1;
+
+run;
+
+data POLCOM_DES_U_EMI;
+
+set POLCOM_DES_EMI;
+
+by llave1;
+
+if last.llave1 then output;
+
+run;
+
+/* --- FAC --- */
+
+proc sql;
+
+create table POLCOM_DES_VIG_FAC as
+
+select min(Polvig_raiz_fac) as Polvig_raiz, inivig, finvig, nombrecompleto, llave1_fac as llave1
+
+from POLCOM_RAIZ_C
+
+where compress(Polvig_raiz_fac) ne '' and fecha_factura_final le FecEstatus
+
+group by inivig, finvig, nombrecompleto, llave1_fac;
+
+create table POLCOM_DES_FAC as
+
+select max(Polvig_raiz_fac) as Polvig_raiz, inivig, finvig, nombrecompleto, llave1_fac as llave1
+
+from POLCOM_RAIZ_C
+
+where compress(Polvig_raiz_fac) ne '' and fecha_factura_final gt FecEstatus
+
+group by inivig, finvig, nombrecompleto, llave1_fac;
+
+quit;
+
+proc append base=POLCOM_DES_FAC data=POLCOM_DES_VIG_FAC force; run;
+
+proc sort data=POLCOM_DES_FAC(keep=Polvig_raiz inivig finvig llave1 nombrecompleto) out=POLCOM_DES_FAC;
+
+by llave1;
+
+run;
+
+data POLCOM_DES_U_FAC;
+
+set POLCOM_DES_FAC;
+
+by llave1;
+
+if last.llave1 then output;
+
+run;
+
+/* 8) Traer ambas resoluciones a FACTURACION_Polvig3 y actualizar asignaciones */
+
+proc sql;
+
+create table HIST_SINI_1 as
+
+select a.*,
+
+e.inivig      as ini_aux_emi,
+
+     e.finvig      as fin_aux_emi,
+
+     e.Polvig_raiz as Polvig_aux_emi,
+
+     f.inivig      as ini_aux_fac,
+
+     f.finvig      as fin_aux_fac,
+
+     f.Polvig_raiz as Polvig_aux_fac
+
+from FACTURACION_Polvig3 a
+
+left join POLCOM_DES_U_EMI e on a.llave1 = e.llave1
+
+left join POLCOM_DES_U_FAC f on a.llave2 = f.llave1;
+
+quit;
+
+/* Asignación por autorización (EMI) — marca llave_cruce = '1' solo si asigna aquí */
+
+proc sql;
+
+update HIST_SINI_1
+
+set llave_cruce = '1',
+
+    polvig3_EMI = compress(Polvig_aux_emi),
+
+    inivig3_EMI = compress(ini_aux_emi),
+
+    finvig3_EMI = compress(fin_aux_emi)
+
+where (llave_cruce = "")
+
+and compress(Polvig_aux_emi) ne "" 
+
+and ini_aux_emi ne "" and fin_aux_emi ne "" 
+
+and (fecAutorizacion between ini_aux_emi and fin_aux_emi);
+
+/* Asignación por factura (FAC) — no mueve llave_cruce */
+
+update HIST_SINI_1
+
+set
+	polvig_2 = compress(Polvig_aux_fac),
+
+    inivig_2 = compress(ini_aux_fac),
+
+    finvig_2 = compress(fin_aux_fac)
+
+where compress(Polvig_aux_fac) ne ""
+
+and ini_aux_fac ne "" and fin_aux_fac ne "" 
+
+and (fecha_factura_final between ini_aux_fac and fin_aux_fac);
+
+quit;
+
+/* Limpieza de auxiliares del esc. 1 */
+
+proc sql;
+
+alter table HIST_SINI_1
+
+drop ini_aux_emi, fin_aux_emi, Polvig_aux_emi,
+
+     ini_aux_fac, fin_aux_fac, Polvig_aux_fac, polraiz;
+
+quit;
+
+/* 9) Resumen del escalón 1 */
+
+proc sql;
+
+create table resumen_llave1 as
+
+select llave_cruce, count(*) as cuenta
+
+from HIST_SINI_1
+
+group by 1
+
+order by 1;
+
+quit;
+
+
+
+/* ===============================
+   ESCALÓN 2 — LLAVE_CRUCE = '2'
+   (paralelo EMI/FAC)
+   =============================== */
+
+/* 0) Llaves base y específicas (solo para no asignados aún) */
+proc sql;
+  /* limpia */
+  update HIST_SINI_1 set llave = "", llave1 = "", llave2 = ""
+  where llave_cruce = "";
+
+  /* llave base (afectado + nac + T_NEG + pool + SR_ORIG) */
+  update HIST_SINI_1 
+    set llave = compress(afectado_norm) || compress(FEC_NACAFE) 
+               || compress(T_NEG_edu) || compress(pool_edu) || compress(SR_ORIG)
+  where llave_cruce = "" and compress(SR_ORIG) in ("GMC","APC");
+
+  /* llaves 2 específicas por fecha */
+  update HIST_SINI_1 
+    set llave1 = compress(llave) || compress(fecAutorizacion)
+  where llave_cruce = "" and compress(SR_ORIG) in ("GMC","APC");
+
+  update HIST_SINI_1 
+    set llave2 = compress(llave) || compress(fecha_factura_final)
+  where llave_cruce = "" and compress(SR_ORIG) in ("GMC","APC");
+quit;
+
+
+/* 1) Asegurar vigencias y llave en POLCOL_RAIZ (yyyymmdd char) */
+proc sql;
+  alter table POLCOL_RAIZ 
+    add inivig char(24), 
+        finvig char(24), 
+        fecnac char(24), 
+        FecEstatusC char(8),
+        llave char(200);
+
+  update POLCOL_RAIZ set inivig = substr(put(fechainiciovig,DDMMYYn8.),5,4)||
+                                  substr(put(fechainiciovig,DDMMYYn8.),3,2)||
+                                  substr(put(fechainiciovig,DDMMYYn8.),1,2);
+
+  update POLCOL_RAIZ set finvig = substr(put(fechafinvig,DDMMYYn8.),5,4)||
+                                  substr(put(fechafinvig,DDMMYYn8.),3,2)||
+                                  substr(put(fechafinvig,DDMMYYn8.),1,2);
+
+  update POLCOL_RAIZ set fecnac = substr(put(fechanac,DDMMYYn8.),5,4)||
+                                  substr(put(fechanac,DDMMYYn8.),3,2)||
+                                  substr(put(fechanac,DDMMYYn8.),1,2);
+
+  /* FecEstatus como yyyymmdd (si ya existe en ese formato, este update es inofensivo) */
+  update POLCOL_RAIZ set FecEstatusC = 
+      substr(put(FechaEstatus,DDMMYYn8.),5,4)||
+      substr(put(FechaEstatus,DDMMYYn8.),3,2)||
+      substr(put(FechaEstatus,DDMMYYn8.),1,2);
+
+  /* llave del universo COL para cruzar: nombre + nac + T_NEG + pool + (csramo solo si GMC/APC) */
+  update POLCOL_RAIZ set llave = compress(nombrecompleto) 
+                               || compress(fecnac)
+                               || compress(T_NEG)
+                               || compress(pool)
+                               || compress(ifc(csramo in ('GMC','APC'), csramo, ''));
+quit;
+
+
+/* 2) Fechas válidas desde HIST_SINI_1 (solo los que tienen llave) */
+proc sql;
+  create table FECHAS_VAL2 as 
+  select distinct llave, fecAutorizacion, fecha_factura_final
+  from HIST_SINI_1
+  where llave_cruce = "" and compress(llave) ne "";
+quit;
+
+
+/* 3) Candidatos por EMI/FAC (dentro de vigencia) */
+proc sql;
+  create table POLCOL_TNEG_C as
+  select a.*, b.fecAutorizacion, b.fecha_factura_final
+  from POLCOL_RAIZ a 
+  inner join FECHAS_VAL2 b 
+    on a.llave = b.llave;
+
+  alter table POLCOL_TNEG_C 
+    add Polvig2_emi char(12),
+        Polvig2_fac char(12),
+        llave1_emi   char(200),
+        llave1_fac   char(200);
+
+  /* EMI: vigencia por fecAutorizacion */
+  update POLCOL_TNEG_C 
+    set Polvig2_emi = polizacompleta
+  where compress(fecAutorizacion) ne "" 
+    and fecAutorizacion ge inivig 
+    and fecAutorizacion lt finvig
+    and compress(polizacompleta) ne "";
+
+  /* FAC: vigencia por fecha_factura_final */
+  update POLCOL_TNEG_C 
+    set Polvig2_fac = polizacompleta
+  where compress(fecha_factura_final) ne "" 
+    and fecha_factura_final ge inivig 
+    and fecha_factura_final lt finvig
+    and compress(polizacompleta) ne "";
+
+  /* llaves 1 específicas para este escalón */
+  update POLCOL_TNEG_C set llave1_emi = compress(llave) || compress(fecAutorizacion);
+  update POLCOL_TNEG_C set llave1_fac = compress(llave) || compress(fecha_factura_final);
+quit;
+
+
+/* 4) Resolver por FecEstatus (dos ramas) */
+
+/* ---- EMI ---- */
+proc sql;
+  create table POLCOMP_DES_2_VIG_EMI as 
+  select min(Polvig2_emi) as Polvig2, inivig, finvig, llave1_emi as llave1
+  from POLCOL_TNEG_C
+  where compress(Polvig2_emi) ne '' and fecAutorizacion le FecEstatusC
+  group by inivig, finvig, llave1_emi;
+
+  create table POLCOMP_DES_2_EMI as 
+  select max(Polvig2_emi) as Polvig2, inivig, finvig, llave1_emi as llave1
+  from POLCOL_TNEG_C
+  where compress(Polvig2_emi) ne '' and fecAutorizacion gt FecEstatusC
+  group by inivig, finvig, llave1_emi;
+quit;
+
+proc append base=POLCOMP_DES_2_EMI data=POLCOMP_DES_2_VIG_EMI force; run;
+
+proc sort data=POLCOMP_DES_2_EMI(keep=Polvig2 inivig finvig llave1) out=POLCOMP_DES_2_EMI;
+  by llave1;
+run;
+
+data POLCOMP_DES_2_U_EMI;
+  set POLCOMP_DES_2_EMI;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+/* ---- FAC ---- */
+proc sql;
+  create table POLCOMP_DES_2_VIG_FAC as 
+  select min(Polvig2_fac) as Polvig2, inivig, finvig, llave1_fac as llave1
+  from POLCOL_TNEG_C
+  where compress(Polvig2_fac) ne '' and fecha_factura_final le FecEstatusC
+  group by inivig, finvig, llave1_fac;
+
+  create table POLCOMP_DES_2_FAC as 
+  select max(Polvig2_fac) as Polvig2, inivig, finvig, llave1_fac as llave1
+  from POLCOL_TNEG_C
+  where compress(Polvig2_fac) ne '' and fecha_factura_final gt FecEstatusC
+  group by inivig, finvig, llave1_fac;
+quit;
+
+proc append base=POLCOMP_DES_2_FAC data=POLCOMP_DES_2_VIG_FAC force; run;
+
+proc sort data=POLCOMP_DES_2_FAC(keep=Polvig2 inivig finvig llave1) out=POLCOMP_DES_2_FAC;
+  by llave1;
+run;
+
+data POLCOMP_DES_2_U_FAC;
+  set POLCOMP_DES_2_FAC;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+
+/* 5) Traer a HIST y asignar: EMI marca llave_cruce='2'; FAC no lo toca */
+proc sql;
+  create table HIST_SINI_2 as 
+  select a.*,
+         e.inivig  as ini_aux_emi,
+         e.finvig  as fin_aux_emi,
+         e.Polvig2 as Polvig_aux_emi,
+         f.inivig  as ini_aux_fac,
+         f.finvig  as fin_aux_fac,
+         f.Polvig2 as Polvig_aux_fac
+  from HIST_SINI_1 a
+  left join POLCOMP_DES_2_U_EMI e on a.llave1 = e.llave1
+  left join POLCOMP_DES_2_U_FAC f on a.llave2 = f.llave1;
+quit;
+
+proc sql;
+  /* polvig3_EMI (autorización) */
+  update HIST_SINI_2
+    set llave_cruce = '2',
+        polvig3_EMI = compress(Polvig_aux_emi),
+        inivig3_EMI = compress(ini_aux_emi),
+        finvig3_EMI = compress(fin_aux_emi)
+  where (llave_cruce = '')
+    and compress(Polvig_aux_emi) ne ''
+    and ini_aux_emi ne '' and fin_aux_emi ne '' 
+    and (fecAutorizacion between ini_aux_emi and fin_aux_emi);
+
+  /* polvig_2 (factura) — no mueve llave_cruce */
+  update HIST_SINI_2
+    set llave_cruce = '2',
+		polvig_2 = compress(Polvig_aux_fac),
+        inivig_2 = compress(ini_aux_fac),
+        finvig_2 = compress(fin_aux_fac)
+  where compress(Polvig_aux_fac) ne ''
+    and ini_aux_fac ne '' and fin_aux_fac ne '' 
+    and (fecha_factura_final between ini_aux_fac and fin_aux_fac);
+quit;
+
+/* 6) Limpieza y resumen */
+proc sql;
+  alter table HIST_SINI_2 drop 
+    ini_aux_emi, fin_aux_emi, Polvig_aux_emi,
+    ini_aux_fac, fin_aux_fac, Polvig_aux_fac;
+quit;
+
+proc sql;
+  create table resumen_llave2 as 
+  select llave_cruce, count(*) as cuenta
+  from HIST_SINI_2
+  group by 1
+  order by 1;
+quit;
+
+
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* LLAVE_CRUCE 3 */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+
+/* 0) Reiniciar y construir llaves (solo no asignados aún) */
+proc sql;
+  update HIST_SINI_2 set llave = "", llave1 = "", llave2 = ""
+  where llave_cruce = "";
+
+  /* Base: AFECTADO + FEC_NACAFE + T_NEG_edu + SR_ORIG */
+  update HIST_SINI_2 
+    set llave  = compress(afectado_norm) || compress(FEC_NACAFE) 
+               || compress(T_NEG_edu) || compress(SR_ORIG)
+  where llave_cruce = "" and compress(SR_ORIG) in ("GMC","APC");
+
+  /* Llave EMI (autorización) */
+  update HIST_SINI_2 
+    set llave1 = compress(llave) || compress(fecAutorizacion)
+  where llave_cruce = "" and compress(SR_ORIG) in ("GMC","APC");
+
+  /* Llave FAC (factura) */
+  update HIST_SINI_2 
+    set llave2 = compress(llave) || compress(fecha_factura_final)
+  where llave_cruce = "" and compress(SR_ORIG) in ("GMC","APC");
+quit;
+
+
+/* 1) Preparar POLCOL_RAIZ con vigencias y llave (yyyymmdd char) */
+proc sql;
+  alter table POLCOL_RAIZ 
+    add inivig char(24), 
+        finvig char(24), 
+        fecnac char(24), 
+        FecEstatusC char(8),
+        llave char(200);
+
+  update POLCOL_RAIZ set inivig = substr(put(fechainiciovig, DDMMYYn8.), 5, 4) ||
+                                  substr(put(fechainiciovig, DDMMYYn8.), 3, 2) ||
+                                  substr(put(fechainiciovig, DDMMYYn8.), 1, 2);
+
+  update POLCOL_RAIZ set finvig = substr(put(fechafinvig, DDMMYYn8.), 5, 4) ||
+                                  substr(put(fechafinvig, DDMMYYn8.), 3, 2) ||
+                                  substr(put(fechafinvig, DDMMYYn8.), 1, 2);
+
+  update POLCOL_RAIZ set fecnac = substr(put(fechanac, DDMMYYn8.), 5, 4) ||
+                                  substr(put(fechanac, DDMMYYn8.), 3, 2) ||
+                                  substr(put(fechanac, DDMMYYn8.), 1, 2);
+
+  update POLCOL_RAIZ set FecEstatusC = substr(put(FechaEstatus, DDMMYYn8.), 5, 4) ||
+                                       substr(put(FechaEstatus, DDMMYYn8.), 3, 2) ||
+                                       substr(put(FechaEstatus, DDMMYYn8.), 1, 2);
+
+  /* Llave para cruce: NOMBRECOMPLETO + fecnac + T_NEG + (csramo si GMC/APC) */
+  update POLCOL_RAIZ set llave = compress(NOMBRECOMPLETO) ||
+                                 compress(fecnac) ||
+                                 compress(T_NEG) ||
+                                 compress(ifc(csramo in ("GMC","APC"), csramo, ""));
+quit;
+
+
+/* 2) Fechas válidas desde HIST_SINI_2 (no asignados) */
+proc sql;
+  create table FECHAS_VAL3 as
+  select distinct llave, fecAutorizacion, fecha_factura_final
+  from HIST_SINI_2
+  where llave_cruce = "" and compress(llave) ne "";
+quit;
+
+
+/* 3) Universo COL sin canceladas y cruce con fechas (EMI & FAC) */
+proc sql;
+  create table AUXCOL3 as
+  select distinct t1.*
+  from POLCOL_RAIZ t1
+  left join canceladas t2
+    on compress(t1.polizacompleta) = t2.poliza
+  where t2.poliza is null and compress(t1.polizacompleta) ne "";
+
+  create table POLCOL_TNEG_C as
+  select a.*, b.fecAutorizacion, b.fecha_factura_final
+  from AUXCOL3 a
+  inner join FECHAS_VAL3 b
+    on a.llave = b.llave;
+
+  alter table POLCOL_TNEG_C 
+    add Polvig3_emi char(12), 
+        Polvig3_fac char(12),
+        llave1_emi   char(200),
+        llave1_fac   char(200);
+quit;
+
+/* Candidatos dentro de vigencia */
+proc sql;
+  /* EMI: por fecAutorizacion */
+  update POLCOL_TNEG_C 
+    set Polvig3_emi = polizacompleta
+  where compress(fecAutorizacion) ne "" 
+    and fecAutorizacion ge inivig 
+    and fecAutorizacion lt finvig
+    and compress(polizacompleta) ne "";
+
+  /* FAC: por fecha_factura_final */
+  update POLCOL_TNEG_C 
+    set Polvig3_fac = polizacompleta
+  where compress(fecha_factura_final) ne "" 
+    and fecha_factura_final ge inivig 
+    and fecha_factura_final lt finvig
+    and compress(polizacompleta) ne "";
+
+  /* Llaves específicas */
+  update POLCOL_TNEG_C set llave1_emi = compress(llave) || compress(fecAutorizacion);
+  update POLCOL_TNEG_C set llave1_fac = compress(llave) || compress(fecha_factura_final);
+quit;
+
+
+/* 4) Resolución por FecEstatus (dos ramas) */
+
+/* --- EMI --- */
+proc sql;
+  create table POLCOMP_DES_3_VIG_EMI as
+  select min(Polvig3_emi) as Polvig3, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOL_TNEG_C
+  where compress(Polvig3_emi) ne '' and fecAutorizacion le FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+
+  create table POLCOMP_DES_3_EMI as
+  select max(Polvig3_emi) as Polvig3, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOL_TNEG_C
+  where compress(Polvig3_emi) ne '' and fecAutorizacion gt FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+quit;
+
+proc append base=POLCOMP_DES_3_EMI data=POLCOMP_DES_3_VIG_EMI force; run;
+
+proc sort data=POLCOMP_DES_3_EMI(keep=Polvig3 inivig finvig llave1 NOMBRECOMPLETO) out=POLCOMP_DES_3_EMI;
+  by llave1;
+run;
+
+data POLCOMP_DES_3_U_EMI;
+  set POLCOMP_DES_3_EMI;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+/* --- FAC --- */
+proc sql;
+  create table POLCOMP_DES_3_VIG_FAC as
+  select min(Polvig3_fac) as Polvig3, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOL_TNEG_C
+  where compress(Polvig3_fac) ne '' and fecha_factura_final le FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+
+  create table POLCOMP_DES_3_FAC as
+  select max(Polvig3_fac) as Polvig3, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOL_TNEG_C
+  where compress(Polvig3_fac) ne '' and fecha_factura_final gt FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+quit;
+
+proc append base=POLCOMP_DES_3_FAC data=POLCOMP_DES_3_VIG_FAC force; run;
+
+proc sort data=POLCOMP_DES_3_FAC(keep=Polvig3 inivig finvig llave1 NOMBRECOMPLETO) out=POLCOMP_DES_3_FAC;
+  by llave1;
+run;
+
+data POLCOMP_DES_3_U_FAC;
+  set POLCOMP_DES_3_FAC;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+
+/* 5) Traer resoluciones a HIST y asignar: EMI marca llave_cruce='3'; FAC no lo toca */
+proc sql;
+  create table HIST_SINI_3 as
+  select a.*,
+         e.inivig  as ini_aux_emi,
+         e.finvig  as fin_aux_emi,
+         e.Polvig3 as Polvig_aux_emi,
+         f.inivig  as ini_aux_fac,
+         f.finvig  as fin_aux_fac,
+         f.Polvig3 as Polvig_aux_fac
+  from HIST_SINI_2 a
+  left join POLCOMP_DES_3_U_EMI e on a.llave1 = e.llave1
+  left join POLCOMP_DES_3_U_FAC f on a.llave2 = f.llave1;
+quit;
+
+proc sql;
+  /* polvig3_EMI por autorización (escalón 3) */
+  update HIST_SINI_3
+    set llave_cruce = '3',
+        polvig3_EMI = compress(Polvig_aux_emi),
+        inivig3_EMI = compress(ini_aux_emi),
+        finvig3_EMI = compress(fin_aux_emi)
+  where (llave_cruce = '')
+    and compress(Polvig_aux_emi) ne ''
+    and ini_aux_emi ne '' and fin_aux_emi ne ''
+    and (fecAutorizacion between ini_aux_emi and fin_aux_emi);
+
+  /* polvig_2 por fecha de factura (no mueve llave_cruce) */
+  update HIST_SINI_3
+    set llave_cruce = '3',
+		polvig_2 = compress(Polvig_aux_fac),
+        inivig_2 = compress(ini_aux_fac),
+        finvig_2 = compress(fin_aux_fac)
+  where compress(Polvig_aux_fac) ne ''
+    and ini_aux_fac ne '' and fin_aux_fac ne ''
+    and (fecha_factura_final between ini_aux_fac and fin_aux_fac);
+quit;
+
+
+/* 6) Limpieza y resumen */
+proc sql;
+  alter table HIST_SINI_3 drop 
+    ini_aux_emi, fin_aux_emi, Polvig_aux_emi,
+    ini_aux_fac, fin_aux_fac, Polvig_aux_fac;
+quit;
+
+proc sql;
+  create table resumen_llave3 as
+  select llave_cruce, count(*) as cuenta
+  from HIST_SINI_3
+  group by 1
+  order by 1;
+quit;
+
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* LLAVE_CRUCE 4 */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+
+/* 0) Llaves desde HIST_SINI_3 (solo no asignados; sin excesos en T_NEG_edu) */
+proc sql;
+  update HIST_SINI_3 
+    set llave = "", llave1 = "", llave2 = ""
+  where llave_cruce = "";
+
+  update HIST_SINI_3 
+    set llave  = compress(afectado_norm)||compress(FEC_NACAFE)||compress(TCAR_EDU)||compress(SR_ORIG)
+  where llave_cruce = "" 
+    and compress(SR_ORIG) in ("GMC","APC")
+    and T_NEG_edu not in ("1ER EXCESO","2DO EXCESO","STOP LOSS","ESPEJO","ADMINISTRACION FONDOS ESPECIALES");
+
+  /* llave1 = llave + fecAutorizacion (EMI) */
+  update HIST_SINI_3 
+    set llave1 = compress(llave)||compress(fecAutorizacion)
+  where llave_cruce = "" 
+    and compress(SR_ORIG) in ("GMC","APC")
+    and T_NEG_edu not in ("1ER EXCESO","2DO EXCESO","STOP LOSS","ESPEJO","ADMINISTRACION FONDOS ESPECIALES");
+
+  /* llave2 = llave + fecha_factura_final (FAC) */
+  update HIST_SINI_3 
+    set llave2 = compress(llave)||compress(fecha_factura_final)
+  where llave_cruce = "" 
+    and compress(SR_ORIG) in ("GMC","APC")
+    and T_NEG_edu not in ("1ER EXCESO","2DO EXCESO","STOP LOSS","ESPEJO","ADMINISTRACION FONDOS ESPECIALES");
+quit;
+
+
+/* 1) POLCOL sin excesos y con vigencias/llave (yyyymmdd como char) */
+proc sql;
+  create table POLCOL_RAIZ_SIN_EXC as
+  select *
+  from POLCOL_RAIZ
+  where T_NEG not in ("1ER EXCESO","2DO EXCESO","STOP LOSS","ESPEJO","ADMINISTRACION FONDOS ESPECIALES");
+quit;
+
+proc sql;
+  /* agrega auxiliares (si ya existen, comenta estas líneas) */
+  alter table POLCOL_RAIZ_SIN_EXC 
+    add inivig char(24), 
+        finvig char(24), 
+        fecnac char(24), 
+        FecEstatusC char(8),
+        llave char(200);
+quit;
+
+proc sql;
+  update POLCOL_RAIZ_SIN_EXC 
+    set inivig = substr(put(fechainiciovig, DDMMYYn8.), 5, 4)||
+                 substr(put(fechainiciovig, DDMMYYn8.), 3, 2)||
+                 substr(put(fechainiciovig, DDMMYYn8.), 1, 2);
+
+  update POLCOL_RAIZ_SIN_EXC 
+    set finvig = substr(put(fechafinvig, DDMMYYn8.), 5, 4)||
+                 substr(put(fechafinvig, DDMMYYn8.), 3, 2)||
+                 substr(put(fechafinvig, DDMMYYn8.), 1, 2);
+
+  update POLCOL_RAIZ_SIN_EXC 
+    set fecnac = substr(put(fechanac, DDMMYYn8.), 5, 4)||
+                 substr(put(fechanac, DDMMYYn8.), 3, 2)||
+                 substr(put(fechanac, DDMMYYn8.), 1, 2);
+
+  update POLCOL_RAIZ_SIN_EXC 
+    set FecEstatusC = substr(put(FechaEstatus, DDMMYYn8.), 5, 4)||
+                      substr(put(FechaEstatus, DDMMYYn8.), 3, 2)||
+                      substr(put(FechaEstatus, DDMMYYn8.), 1, 2);
+
+  /* Llave POLCOL: NOMBRECOMPLETO + fecnac + TCAR + (csramo si GMC/APC) */
+  update POLCOL_RAIZ_SIN_EXC set llave = "";
+  update POLCOL_RAIZ_SIN_EXC 
+    set llave = compress(NOMBRECOMPLETO)||compress(fecnac)||compress(TCAR)||
+                (ifc(csramo in ("GMC","APC"), compress(csramo), ""));
+quit;
+
+
+/* 2) Fechas válidas (ambas) desde HIST_SINI_3 */
+proc sql;
+  create table FECHAS_VAL4 as
+  select distinct llave, fecAutorizacion, fecha_factura_final
+  from HIST_SINI_3
+  where llave_cruce = "" and compress(llave) ne "";
+quit;
+
+
+/* 3) Quitar canceladas y cruzar con fechas (EMI/FAC) */
+proc sql;
+  create table AUXCOL4 as
+  select distinct t1.*
+  from POLCOL_RAIZ_SIN_EXC t1
+  left join canceladas t2
+    on compress(t1.polizacompleta) = t2.poliza
+  where t2.poliza is null
+    and compress(t1.polizacompleta) ne "";
+
+  create table POLCOL_TCAR_SIN_EXC as
+  select a.*, b.fecAutorizacion, b.fecha_factura_final
+  from AUXCOL4 a
+  inner join FECHAS_VAL4 b
+    on a.llave = b.llave;
+
+  alter table POLCOL_TCAR_SIN_EXC 
+    add Polvig4_emi char(12), 
+        Polvig4_fac char(12),
+        llave1_emi   char(200),
+        llave1_fac   char(200);
+quit;
+
+/* Candidatos dentro de vigencia (inclusivo con BETWEEN) */
+proc sql;
+  /* EMI */
+  update POLCOL_TCAR_SIN_EXC 
+    set Polvig4_emi = polizacompleta
+  where compress(fecAutorizacion) ne ""
+    and fecAutorizacion between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* FAC */
+  update POLCOL_TCAR_SIN_EXC 
+    set Polvig4_fac = polizacompleta
+  where compress(fecha_factura_final) ne ""
+    and fecha_factura_final between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* Llaves específicas */
+  update POLCOL_TCAR_SIN_EXC set llave1_emi = compress(llave)||compress(fecAutorizacion);
+  update POLCOL_TCAR_SIN_EXC set llave1_fac = compress(llave)||compress(fecha_factura_final);
+quit;
+
+
+/* 4) Desempate por FecEstatusC (dos ramas) */
+
+/* --- EMI --- */
+proc sql;
+  create table POLCOMP_DES_4_VIG_EMI as
+  select min(Polvig4_emi) as Polvig4, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOL_TCAR_SIN_EXC
+  where compress(Polvig4_emi) ne '' and fecAutorizacion <= FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+
+  create table POLCOMP_DES_4_EMI as
+  select max(Polvig4_emi) as Polvig4, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOL_TCAR_SIN_EXC
+  where compress(Polvig4_emi) ne '' and fecAutorizacion > FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+quit;
+
+proc append base=POLCOMP_DES_4_EMI data=POLCOMP_DES_4_VIG_EMI force; run;
+
+proc sort data=POLCOMP_DES_4_EMI(keep=Polvig4 inivig finvig llave1 NOMBRECOMPLETO) out=POLCOMP_DES_4_EMI;
+  by llave1;
+run;
+
+data POLCOMP_DES_4_U_EMI;
+  set POLCOMP_DES_4_EMI;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+/* --- FAC --- */
+proc sql;
+  create table POLCOMP_DES_4_VIG_FAC as
+  select min(Polvig4_fac) as Polvig4, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOL_TCAR_SIN_EXC
+  where compress(Polvig4_fac) ne '' and fecha_factura_final <= FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+
+  create table POLCOMP_DES_4_FAC as
+  select max(Polvig4_fac) as Polvig4, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOL_TCAR_SIN_EXC
+  where compress(Polvig4_fac) ne '' and fecha_factura_final > FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+quit;
+
+proc append base=POLCOMP_DES_4_FAC data=POLCOMP_DES_4_VIG_FAC force; run;
+
+proc sort data=POLCOMP_DES_4_FAC(keep=Polvig4 inivig finvig llave1 NOMBRECOMPLETO) out=POLCOMP_DES_4_FAC;
+  by llave1;
+run;
+
+data POLCOMP_DES_4_U_FAC;
+  set POLCOMP_DES_4_FAC;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+
+/* 5) Aplicar a HIST y asignar — EMI marca llave_cruce='4'; FAC no la toca */
+proc sql;
+  create table HIST_SINI_4 as
+  select a.*,
+         e.inivig  as ini_aux_emi,
+         e.finvig  as fin_aux_emi,
+         e.Polvig4 as Polvig_aux_emi,
+         f.inivig  as ini_aux_fac,
+         f.finvig  as fin_aux_fac,
+         f.Polvig4 as Polvig_aux_fac
+  from HIST_SINI_3 a
+  left join POLCOMP_DES_4_U_EMI e on a.llave1 = e.llave1
+  left join POLCOMP_DES_4_U_FAC f on a.llave2 = f.llave1;
+quit;
+
+proc sql;
+  /* polvig3_EMI por fecAutorizacion (escalón 4) */
+  update HIST_SINI_4
+    set llave_cruce = '4',
+        polvig3_EMI = compress(Polvig_aux_emi),
+        inivig3_EMI = compress(ini_aux_emi),
+        finvig3_EMI = compress(fin_aux_emi)
+  where (llave_cruce = '')
+    and compress(Polvig_aux_emi) ne ''
+    and ini_aux_emi ne '' and fin_aux_emi ne ''
+    and (fecAutorizacion between ini_aux_emi and fin_aux_emi);
+
+  /* polvig_2 por fecha_factura_final (no mueve llave_cruce) */
+  update HIST_SINI_4
+    set llave_cruce = '4',
+		polvig_2 = compress(Polvig_aux_fac),
+        inivig_2 = compress(ini_aux_fac),
+        finvig_2 = compress(fin_aux_fac)
+  where compress(Polvig_aux_fac) ne ''
+    and ini_aux_fac ne '' and fin_aux_fac ne ''
+    and (fecha_factura_final between ini_aux_fac and fin_aux_fac);
+quit;
+
+
+/* 6) Limpieza y resumen */
+proc sql;
+  alter table HIST_SINI_4 
+    drop ini_aux_emi, fin_aux_emi, Polvig_aux_emi,
+         ini_aux_fac, fin_aux_fac, Polvig_aux_fac;
+quit;
+
+proc sql;
+  create table resumen_llave4 as
+  select llave_cruce, count(*) as cuenta
+  from HIST_SINI_4
+  group by 1
+  order by 1;
+quit;
+
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* LLAVE_CRUCE 5 */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+
+/* 0) Llaves en HIST_SINI_4 (solo no asignados y sin excesos) */
+proc sql;
+  update HIST_SINI_4 
+    set llave = "", llave1 = "", llave2 = ""
+  where llave_cruce = "";
+
+  update HIST_SINI_4 
+    set llave  = compress(afectado_norm)||compress(FEC_NACAFE)||compress(SR_ORIG)
+  where llave_cruce = ""
+    and compress(SR_ORIG) in ("GMC","APC")
+    and T_NEG_edu not in ("1ER EXCESO","2DO EXCESO","STOP LOSS","ESPEJO","ADMINISTRACION FONDOS ESPECIALES");
+
+  /* EMI */
+  update HIST_SINI_4 
+    set llave1 = compress(llave)||compress(fecAutorizacion)
+  where llave_cruce = ""
+    and compress(SR_ORIG) in ("GMC","APC")
+    and T_NEG_edu not in ("1ER EXCESO","2DO EXCESO","STOP LOSS","ESPEJO","ADMINISTRACION FONDOS ESPECIALES");
+
+  /* FAC */
+  update HIST_SINI_4 
+    set llave2 = compress(llave)||compress(fecha_factura_final)
+  where llave_cruce = ""
+    and compress(SR_ORIG) in ("GMC","APC")
+    and T_NEG_edu not in ("1ER EXCESO","2DO EXCESO","STOP LOSS","ESPEJO","ADMINISTRACION FONDOS ESPECIALES");
+quit;
+
+
+/* 1) POLCOL sin excesos + vigencias y llave (yyyymmdd char) */
+proc sql;
+  create table POLCOL_RAIZ_SIN_EXC as
+  select *
+  from POLCOL_RAIZ
+  where T_NEG not in ("1ER EXCESO","2DO EXCESO","STOP LOSS","ESPEJO","ADMINISTRACION FONDOS ESPECIALES");
+quit;
+
+proc sql;
+  /* Agrega auxiliares si no existen */
+  alter table POLCOL_RAIZ_SIN_EXC 
+    add inivig char(24), 
+        finvig char(24), 
+        fecnac char(24), 
+        FecEstatusC char(8),
+        llave char(200);
+quit;
+
+proc sql;
+  update POLCOL_RAIZ_SIN_EXC 
+    set inivig = substr(put(fechainiciovig, DDMMYYn8.), 5, 4)||
+                 substr(put(fechainiciovig, DDMMYYn8.), 3, 2)||
+                 substr(put(fechainiciovig, DDMMYYn8.), 1, 2);
+
+  update POLCOL_RAIZ_SIN_EXC 
+    set finvig = substr(put(fechafinvig, DDMMYYn8.), 5, 4)||
+                 substr(put(fechafinvig, DDMMYYn8.), 3, 2)||
+                 substr(put(fechafinvig, DDMMYYn8.), 1, 2);
+
+  update POLCOL_RAIZ_SIN_EXC 
+    set fecnac = substr(put(fechanac, DDMMYYn8.), 5, 4)||
+                 substr(put(fechanac, DDMMYYn8.), 3, 2)||
+                 substr(put(fechanac, DDMMYYn8.), 1, 2);
+
+  update POLCOL_RAIZ_SIN_EXC 
+    set FecEstatusC = substr(put(FechaEstatus, DDMMYYn8.), 5, 4)||
+                      substr(put(FechaEstatus, DDMMYYn8.), 3, 2)||
+                      substr(put(FechaEstatus, DDMMYYn8.), 1, 2);
+
+  /* Llave: NOMBRECOMPLETO + fecnac + (csramo si GMC/APC) */
+  update POLCOL_RAIZ_SIN_EXC set llave = "";
+  update POLCOL_RAIZ_SIN_EXC 
+    set llave = compress(NOMBRECOMPLETO)||compress(fecnac)||
+                (ifc(csramo in ("GMC","APC"), compress(csramo), ""));
+quit;
+
+
+/* 2) Fechas válidas (EMI y FAC) desde HIST_SINI_4 */
+proc sql;
+  create table FECHAS_VAL5 as
+  select distinct llave, fecAutorizacion, fecha_factura_final
+  from HIST_SINI_4
+  where llave_cruce = "" and compress(llave) ne "";
+quit;
+
+
+/* 3) Quitar canceladas y cruzar con fechas (ramas EMI/FAC) */
+proc sql;
+  create table AUXCOL5 as
+  select distinct t1.*
+  from POLCOL_RAIZ_SIN_EXC t1
+  left join canceladas t2
+    on compress(t1.polizacompleta)=t2.poliza
+  where t2.poliza is null
+    and compress(t1.polizacompleta) ne "";
+
+  create table POLCOL_SIN_EXC_C as
+  select a.*, b.fecAutorizacion, b.fecha_factura_final
+  from AUXCOL5 a
+  inner join FECHAS_VAL5 b
+    on a.llave = b.llave;
+
+  alter table POLCOL_SIN_EXC_C 
+    add Polvig5_emi char(12), 
+        Polvig5_fac char(12),
+        llave1_emi   char(200),
+        llave1_fac   char(200);
+quit;
+
+/* Candidatos dentro de vigencia (inclusive) + llaves específicas */
+proc sql;
+  /* EMI */
+  update POLCOL_SIN_EXC_C 
+    set Polvig5_emi = polizacompleta
+  where compress(fecAutorizacion) ne ""
+    and fecAutorizacion between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* FAC */
+  update POLCOL_SIN_EXC_C 
+    set Polvig5_fac = polizacompleta
+  where compress(fecha_factura_final) ne ""
+    and fecha_factura_final between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* Llaves 1 específicas */
+  update POLCOL_SIN_EXC_C set llave1_emi = compress(llave)||compress(fecAutorizacion);
+  update POLCOL_SIN_EXC_C set llave1_fac = compress(llave)||compress(fecha_factura_final);
+quit;
+
+
+/* 4) Desempate por FecEstatusC (dos ramas) */
+
+/* --- EMI --- */
+proc sql;
+  create table POLCOMP_DES_5_VIG_EMI as
+  select min(Polvig5_emi) as Polvig5, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOL_SIN_EXC_C
+  where compress(Polvig5_emi) ne '' and fecAutorizacion <= FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+
+  create table POLCOMP_DES_5_EMI as
+  select max(Polvig5_emi) as Polvig5, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOL_SIN_EXC_C
+  where compress(Polvig5_emi) ne '' and fecAutorizacion > FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+quit;
+
+proc append base=POLCOMP_DES_5_EMI data=POLCOMP_DES_5_VIG_EMI force; run;
+
+proc sort data=POLCOMP_DES_5_EMI(keep=Polvig5 inivig finvig llave1 NOMBRECOMPLETO) out=POLCOMP_DES_5_EMI;
+  by llave1;
+run;
+
+data POLCOMP_DES_5_U_EMI;
+  set POLCOMP_DES_5_EMI;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+/* --- FAC --- */
+proc sql;
+  create table POLCOMP_DES_5_VIG_FAC as
+  select min(Polvig5_fac) as Polvig5, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOL_SIN_EXC_C
+  where compress(Polvig5_fac) ne '' and fecha_factura_final <= FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+
+  create table POLCOMP_DES_5_FAC as
+  select max(Polvig5_fac) as Polvig5, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOL_SIN_EXC_C
+  where compress(Polvig5_fac) ne '' and fecha_factura_final > FecEstatusC
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+quit;
+
+proc append base=POLCOMP_DES_5_FAC data=POLCOMP_DES_5_VIG_FAC force; run;
+
+proc sort data=POLCOMP_DES_5_FAC(keep=Polvig5 inivig finvig llave1 NOMBRECOMPLETO) out=POLCOMP_DES_5_FAC;
+  by llave1;
+run;
+
+data POLCOMP_DES_5_U_FAC;
+  set POLCOMP_DES_5_FAC;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+
+/* 5) Aplicar a HIST y asignar — EMI marca llave_cruce='5'; FAC no lo toca */
+proc sql;
+  create table HIST_SINI_5 as
+  select a.*,
+         e.inivig  as ini_aux_emi,
+         e.finvig  as fin_aux_emi,
+         e.Polvig5 as Polvig_aux_emi,
+         f.inivig  as ini_aux_fac,
+         f.finvig  as fin_aux_fac,
+         f.Polvig5 as Polvig_aux_fac
+  from HIST_SINI_4 a
+  left join POLCOMP_DES_5_U_EMI e on a.llave1 = e.llave1
+  left join POLCOMP_DES_5_U_FAC f on a.llave2 = f.llave1;
+quit;
+
+proc sql;
+  /* polvig3_EMI por autorización (esc. 5) */
+  update HIST_SINI_5
+    set llave_cruce = '5',
+        polvig3_EMI = compress(Polvig_aux_emi),
+        inivig3_EMI = compress(ini_aux_emi),
+        finvig3_EMI = compress(fin_aux_emi)
+  where (llave_cruce = '')
+    and compress(Polvig_aux_emi) ne ''
+    and ini_aux_emi ne '' and fin_aux_emi ne ''
+    and (fecAutorizacion between ini_aux_emi and fin_aux_emi);
+
+  /* polvig_2 por fecha_factura_final (no mueve llave_cruce) */
+  update HIST_SINI_5
+    set llave_cruce = '5',
+		polvig_2 = compress(Polvig_aux_fac),
+        inivig_2 = compress(ini_aux_fac),
+        finvig_2 = compress(fin_aux_fac)
+  where compress(Polvig_aux_fac) ne ''
+    and ini_aux_fac ne '' and fin_aux_fac ne ''
+    and (fecha_factura_final between ini_aux_fac and fin_aux_fac);
+quit;
+
+
+/* 6) Limpieza y resumen */
+proc sql;
+  alter table HIST_SINI_5 
+    drop ini_aux_emi, fin_aux_emi, Polvig_aux_emi,
+         ini_aux_fac, fin_aux_fac, Polvig_aux_fac;
+quit;
+
+proc sql;
+  create table resumen_llave5 as
+  select llave_cruce, count(*) as cuenta
+  from HIST_SINI_5
+  group by 1
+  order by 1;
+quit;
+
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* LLAVE_CRUCE 6 (parte de HIST_SINI_5) */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+
+/* 0) Llaves en HIST (solo no asignados) */
+proc sql;
+  update HIST_SINI_5 
+    set llave="", llave1="", llave2=""
+  where llave_cruce = "";
+
+  update HIST_SINI_5 
+    set llave = compress(afectado_norm)||compress(FEC_NACAFE)||compress(SR_ORIG)
+  where llave_cruce = "" and compress(SR_ORIG) in ("GMC","APC");
+
+  /* EMI */
+  update HIST_SINI_5 
+    set llave1 = compress(llave)||compress(fecAutorizacion)
+  where llave_cruce = "" and compress(SR_ORIG) in ("GMC","APC");
+
+  /* FAC */
+  update HIST_SINI_5 
+    set llave2 = compress(llave)||compress(fecha_factura_final)
+  where llave_cruce = "" and compress(SR_ORIG) in ("GMC","APC");
+quit;
+
+
+/* 1) Base POLCOMP (de POLCOM_RAIZ ya preparada) */
+proc sql;
+  create table POLCOMP as 
+  select distinct * 
+  from WORK.POLCOM_RAIZ;
+
+  /* llave para este escalón: nombre + fecnac + csramo */
+  update POLCOMP
+    set llave = compress(NOMBRECOMPLETO)||compress(fecnac)||compress(csramo);
+quit;
+
+
+/* 2) Fechas válidas desde HIST (EMI y FAC) */
+proc sql;
+  create table FECHAS_VAL6 as
+  select distinct llave, fecAutorizacion, fecha_factura_final
+  from HIST_SINI_5
+  where llave_cruce = "" and compress(llave) ne "";
+quit;
+
+
+/* 3) Quitar canceladas y cruzar por llave (EMI/FAC) */
+proc sql;
+  create table AUXCOL6 as
+  select distinct t1.*
+  from POLCOMP t1
+  left join canceladas t2 
+    on compress(t1.polizacompleta)=t2.poliza
+  where t2.poliza is null
+    and compress(t1.polizacompleta) ne "";
+
+  create table POLCOMP_AFECT as
+  select a.*, b.fecAutorizacion, b.fecha_factura_final
+  from AUXCOL6 a
+  inner join FECHAS_VAL6 b
+    on a.llave = b.llave;
+
+  alter table POLCOMP_AFECT 
+    add Polvig6_emi char(12),
+        Polvig6_fac char(12),
+        llave1_emi  char(200),
+        llave1_fac  char(200);
+quit;
+
+/* Candidatos dentro de vigencia (inclusive) + llaves específicas */
+proc sql;
+  /* EMI */
+  update POLCOMP_AFECT
+    set Polvig6_emi = polizacompleta
+  where compress(fecAutorizacion) ne ""
+    and fecAutorizacion between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* FAC */
+  update POLCOMP_AFECT
+    set Polvig6_fac = polizacompleta
+  where compress(fecha_factura_final) ne ""
+    and fecha_factura_final between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* Llaves 1 específicas */
+  update POLCOMP_AFECT set llave1_emi = compress(llave)||compress(fecAutorizacion);
+  update POLCOMP_AFECT set llave1_fac = compress(llave)||compress(fecha_factura_final);
+quit;
+
+
+/* 4) Desempate por FecEstatus (dos ramas) */
+
+/* --- EMI --- */
+proc sql;
+  create table POLCOMP_DES_6_VIG_EMI as 
+  select min(Polvig6_emi) as Polvig6, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOMP_AFECT
+  where compress(Polvig6_emi) ne '' and fecAutorizacion <= FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+
+  create table POLCOMP_DES_6_EMI as 
+  select max(Polvig6_emi) as Polvig6, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOMP_AFECT
+  where compress(Polvig6_emi) ne '' and fecAutorizacion > FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+quit;
+
+proc append base=POLCOMP_DES_6_EMI data=POLCOMP_DES_6_VIG_EMI force; run;
+
+proc sort data=POLCOMP_DES_6_EMI(keep=Polvig6 inivig finvig llave1 NOMBRECOMPLETO)
+          out=POLCOMP_DES_6_EMI;
+  by llave1;
+run;
+
+data POLCOMP_DES_6_U_EMI;
+  set POLCOMP_DES_6_EMI;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+/* --- FAC --- */
+proc sql;
+  create table POLCOMP_DES_6_VIG_FAC as 
+  select min(Polvig6_fac) as Polvig6, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOMP_AFECT
+  where compress(Polvig6_fac) ne '' and fecha_factura_final <= FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+
+  create table POLCOMP_DES_6_FAC as 
+  select max(Polvig6_fac) as Polvig6, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOMP_AFECT
+  where compress(Polvig6_fac) ne '' and fecha_factura_final > FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+quit;
+
+proc append base=POLCOMP_DES_6_FAC data=POLCOMP_DES_6_VIG_FAC force; run;
+
+proc sort data=POLCOMP_DES_6_FAC(keep=Polvig6 inivig finvig llave1 NOMBRECOMPLETO)
+          out=POLCOMP_DES_6_FAC;
+  by llave1;
+run;
+
+data POLCOMP_DES_6_U_FAC;
+  set POLCOMP_DES_6_FAC;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+
+/* 5) Aplicar a HIST y asignar — EMI marca llave_cruce='6'; FAC no la toca */
+proc sql;
+  create table HIST_SINI_6 as
+  select a.*,
+         e.inivig  as ini_aux_emi,
+         e.finvig  as fin_aux_emi,
+         e.Polvig6 as Polvig_aux_emi,
+         f.inivig  as ini_aux_fac,
+         f.finvig  as fin_aux_fac,
+         f.Polvig6 as Polvig_aux_fac
+  from HIST_SINI_5 a
+  left join POLCOMP_DES_6_U_EMI e on a.llave1 = e.llave1
+  left join POLCOMP_DES_6_U_FAC f on a.llave2 = f.llave1;
+quit;
+
+proc sql;
+  /* polvig3_EMI por autorización */
+  update HIST_SINI_6
+    set llave_cruce = '6',
+        polvig3_EMI = compress(Polvig_aux_emi),
+        inivig3_EMI = compress(ini_aux_emi),
+        finvig3_EMI = compress(fin_aux_emi)
+  where (llave_cruce = '')
+    and compress(Polvig_aux_emi) ne ''
+    and ini_aux_emi ne '' and fin_aux_emi ne ''
+    and (fecAutorizacion between ini_aux_emi and fin_aux_emi);
+
+  /* polvig_2 por fecha_factura_final */
+  update HIST_SINI_6
+    set llave_cruce = '6',
+		polvig_2 = compress(Polvig_aux_fac),
+        inivig_2 = compress(ini_aux_fac),
+        finvig_2 = compress(fin_aux_fac)
+  where compress(Polvig_aux_fac) ne ''
+    and ini_aux_fac ne '' and fin_aux_fac ne ''
+    and (fecha_factura_final between ini_aux_fac and fin_aux_fac);
+quit;
+
+
+/* 6) Limpieza y resumen */
+proc sql;
+  alter table HIST_SINI_6 
+    drop ini_aux_emi, fin_aux_emi, Polvig_aux_emi,
+         ini_aux_fac, fin_aux_fac, Polvig_aux_fac;
+quit;
+
+proc sql;
+  create table resumen_llave6 as 
+  select llave_cruce, count(*) as cuenta
+  from HIST_SINI_6
+  group by 1
+  order by 1;
+quit;
+
+
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* LLAVE_CRUCE 7 */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+
+/* 0) Llaves en HIST_SINI_6 (solo no asignados; ramos GMI/GMC) */
+proc sql;
+  update HIST_SINI_6 
+    set llave = "", llave1 = "", llave2 = ""
+  where llave_cruce = "";
+
+  update HIST_SINI_6 
+    set llave  = compress(afectado_norm)||compress(FEC_NACAFE)
+  where llave_cruce = "" 
+    and SR_ORIG in ("GMI","GMC","SAC","SAI");
+
+  /* EMI */
+  update HIST_SINI_6 
+    set llave1 = compress(llave)||compress(fecAutorizacion)
+  where llave_cruce = "" 
+    and SR_ORIG in ("GMI","GMC","SAC","SAI");
+
+  /* FAC */
+  update HIST_SINI_6 
+    set llave2 = compress(llave)||compress(fecha_factura_final)
+  where llave_cruce = "" 
+    and SR_ORIG in ("GMI","GMC","SAC","SAI");
+quit;
+
+
+
+/* 1) Base POLCOMP2 (solo GMI/GMC) y llave */
+proc sql;
+  create table POLCOMP2 as 
+  select distinct *
+  from WORK.POLCOM_RAIZ
+  where CSRAMO in ("GMI","GMC");
+
+  /* llave: nombre + fecnac */
+  update POLCOMP2
+    set llave = compress(NOMBRECOMPLETO)||compress(fecnac);
+quit;
+
+
+/* 2) Fechas válidas desde HIST (EMI y FAC) */
+proc sql;
+  create table FECHAS_VAL7 as
+  select distinct llave, fecAutorizacion, fecha_factura_final
+  from HIST_SINI_6
+  where llave_cruce = "" and compress(llave) ne "";
+quit;
+
+
+/* 3) Quitar canceladas y cruzar por llave */
+proc sql;
+  create table AUXCOL7 as
+  select distinct t1.*
+  from POLCOMP2 t1
+  left join canceladas t2
+    on compress(t1.polizacompleta)=t2.poliza
+  where t2.poliza is null
+    and compress(t1.polizacompleta) ne "";
+
+  create table POLCOMP_AFECT2 as
+  select a.*, b.fecAutorizacion, b.fecha_factura_final
+  from AUXCOL7 a
+  inner join FECHAS_VAL7 b
+    on a.llave = b.llave;
+
+  alter table POLCOMP_AFECT2 
+    add Polvig7_emi char(12), 
+        Polvig7_fac char(12),
+        llave1_emi   char(200),
+        llave1_fac   char(200);
+quit;
+
+/* Candidatos dentro de vigencia (inclusive) + llaves específicas */
+proc sql;
+  /* EMI */
+  update POLCOMP_AFECT2
+    set Polvig7_emi = polizacompleta
+  where compress(fecAutorizacion) ne ""
+    and fecAutorizacion between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* FAC */
+  update POLCOMP_AFECT2
+    set Polvig7_fac = polizacompleta
+  where compress(fecha_factura_final) ne ""
+    and fecha_factura_final between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* Llaves 1 específicas */
+  update POLCOMP_AFECT2 set llave1_emi = compress(llave)||compress(fecAutorizacion);
+  update POLCOMP_AFECT2 set llave1_fac = compress(llave)||compress(fecha_factura_final);
+quit;
+
+
+/* 4) Desempate por FecEstatus (dos ramas, VIG=min / DES=max) */
+
+/* --- EMI --- */
+proc sql;
+  create table POLCOMP_DES_7_VIG_EMI as 
+  select min(Polvig7_emi) as Polvig7, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOMP_AFECT2
+  where compress(Polvig7_emi) ne '' and fecAutorizacion <= FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+
+  create table POLCOMP_DES_7_EMI as 
+  select max(Polvig7_emi) as Polvig7, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOMP_AFECT2
+  where compress(Polvig7_emi) ne '' and fecAutorizacion > FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+quit;
+
+proc append base=POLCOMP_DES_7_EMI data=POLCOMP_DES_7_VIG_EMI force; run;
+
+proc sort data=POLCOMP_DES_7_EMI(keep=Polvig7 inivig finvig llave1 NOMBRECOMPLETO)
+          out=POLCOMP_DES_7_EMI;
+  by llave1;
+run;
+
+data POLCOMP_DES_7_U_EMI;
+  set POLCOMP_DES_7_EMI;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+/* --- FAC --- */
+proc sql;
+  create table POLCOMP_DES_7_VIG_FAC as 
+  select min(Polvig7_fac) as Polvig7, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOMP_AFECT2
+  where compress(Polvig7_fac) ne '' and fecha_factura_final <= FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+
+  create table POLCOMP_DES_7_FAC as 
+  select max(Polvig7_fac) as Polvig7, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOMP_AFECT2
+  where compress(Polvig7_fac) ne '' and fecha_factura_final > FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+quit;
+
+proc append base=POLCOMP_DES_7_FAC data=POLCOMP_DES_7_VIG_FAC force; run;
+
+proc sort data=POLCOMP_DES_7_FAC(keep=Polvig7 inivig finvig llave1 NOMBRECOMPLETO)
+          out=POLCOMP_DES_7_FAC;
+  by llave1;
+run;
+
+data POLCOMP_DES_7_U_FAC;
+  set POLCOMP_DES_7_FAC;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+
+/* 5) Aplicar a HIST y asignar — EMI marca llave_cruce='7'; FAC no la toca */
+proc sql;
+  create table HIST_SINI_7 as
+  select a.*,
+         e.inivig  as ini_aux_emi,
+         e.finvig  as fin_aux_emi,
+         e.Polvig7 as Polvig_aux_emi,
+         f.inivig  as ini_aux_fac,
+         f.finvig  as fin_aux_fac,
+         f.Polvig7 as Polvig_aux_fac
+  from HIST_SINI_6 a
+  left join POLCOMP_DES_7_U_EMI e on a.llave1 = e.llave1
+  left join POLCOMP_DES_7_U_FAC f on a.llave2 = f.llave1;
+quit;
+
+proc sql;
+  /* polvig3_EMI por autorización (esc. 7) */
+  update HIST_SINI_7
+    set llave_cruce = '7',
+        polvig3_EMI = compress(Polvig_aux_emi),
+        inivig3_EMI = compress(ini_aux_emi),
+        finvig3_EMI = compress(fin_aux_emi)
+  where (llave_cruce = '')
+    and compress(Polvig_aux_emi) ne ''
+    and ini_aux_emi ne '' and fin_aux_emi ne ''
+    and (fecAutorizacion between ini_aux_emi and fin_aux_emi);
+
+  /* polvig_2 por fecha_factura_final (no mueve llave_cruce) */
+  update HIST_SINI_7
+    set llave_cruce = '7',
+		polvig_2 = compress(Polvig_aux_fac),
+        inivig_2 = compress(ini_aux_fac),
+        finvig_2 = compress(fin_aux_fac)
+  where compress(Polvig_aux_fac) ne ''
+    and ini_aux_fac ne '' and fin_aux_fac ne ''
+    and (fecha_factura_final between ini_aux_fac and fin_aux_fac);
+quit;
+
+
+/* 6) Limpieza y resumen */
+proc sql;
+  alter table HIST_SINI_7 
+    drop ini_aux_emi, fin_aux_emi, Polvig_aux_emi,
+         ini_aux_fac, fin_aux_fac, Polvig_aux_fac;
+quit;
+
+proc sql;
+  create table resumen_llave7 as 
+  select llave_cruce, count(*) as cuenta
+  from HIST_SINI_7
+  group by 1
+  order by 1;
+quit;
+
+
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* LLAVE_CRUCE 8 */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+
+/* 0) Llaves en HIST_SINI_7 (solo no asignados; ramos API/APC) */
+proc sql;
+  update HIST_SINI_7 
+    set llave = "", llave1 = "", llave2 = ""
+  where llave_cruce = "";
+
+  update HIST_SINI_7 
+    set llave  = compress(afectado_norm)||compress(FEC_NACAFE)
+  where llave_cruce = "" 
+    and SR_ORIG in ("API","APC");
+
+  /* EMI */
+  update HIST_SINI_7 
+    set llave1 = compress(llave)||compress(fecAutorizacion)
+  where llave_cruce = "" 
+    and SR_ORIG in ("API","APC");
+
+  /* FAC */
+  update HIST_SINI_7 
+    set llave2 = compress(llave)||compress(fecha_factura_final)
+  where llave_cruce = "" 
+    and SR_ORIG in ("API","APC");
+quit;
+
+
+/* 1) Base POLCOMP2 desde NUEVA_POLCOM y llave (nombre + fec_nac) */
+proc sql;
+  create table POLCOMP2 as 
+  select distinct *
+  from WORK.NUEVA_POLCOM;
+
+  /* si 'llave' ya existe en NUEVA_POLCOM, puedes omitir el ALTER */
+  alter table POLCOMP2 add llave char(200);
+
+  update POLCOMP2
+    set llave = compress(NOMBRECOMPLETO)||compress(fec_nac);
+quit;
+
+
+/* 2) Fechas válidas (EMI y FAC) desde HIST_SINI_7 */
+proc sql;
+  create table FECHAS_VAL8 as
+  select distinct llave, fecAutorizacion, fecha_factura_final
+  from HIST_SINI_7
+  where llave_cruce = "" and compress(llave) ne "";
+quit;
+
+
+/* 3) Quitar canceladas y cruzar por llave (EMI/FAC) */
+proc sql;
+  create table AUXCOL8 as
+  select distinct t1.*
+  from POLCOMP2 t1
+  left join canceladas t2
+    on compress(t1.polizacompleta)=t2.poliza
+  where t2.poliza is null
+    and compress(t1.polizacompleta) ne "";
+
+  create table POLCOMP_AFECT8 as
+  select a.*, b.fecAutorizacion, b.fecha_factura_final
+  from AUXCOL8 a
+  inner join FECHAS_VAL8 b
+    on a.llave = b.llave;
+
+  alter table POLCOMP_AFECT8 
+    add Polvig8_emi char(12), 
+        Polvig8_fac char(12),
+        llave1_emi   char(200),
+        llave1_fac   char(200);
+quit;
+
+/* Candidatos dentro de vigencia (inclusive) + llaves específicas */
+proc sql;
+  /* EMI: por fecAutorizacion */
+  update POLCOMP_AFECT8
+    set Polvig8_emi = polizacompleta
+  where compress(fecAutorizacion) ne ""
+    and fecAutorizacion between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* FAC: por fecha_factura_final */
+  update POLCOMP_AFECT8
+    set Polvig8_fac = polizacompleta
+  where compress(fecha_factura_final) ne ""
+    and fecha_factura_final between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* Llaves 1 específicas (por fecha) */
+  update POLCOMP_AFECT8 set llave1_emi = compress(llave)||compress(fecAutorizacion);
+  update POLCOMP_AFECT8 set llave1_fac = compress(llave)||compress(fecha_factura_final);
+quit;
+
+
+/* 4) Desempate por FecEstatus (dos ramas) */
+
+/* --- EMI --- */
+proc sql;
+  create table POLCOMP_DES_8_VIG_EMI as 
+  select min(Polvig8_emi) as Polvig8, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOMP_AFECT8
+  where compress(Polvig8_emi) ne '' and fecAutorizacion <= FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+
+  create table POLCOMP_DES_8_EMI as 
+  select max(Polvig8_emi) as Polvig8, inivig, finvig, NOMBRECOMPLETO, llave1_emi as llave1
+  from POLCOMP_AFECT8
+  where compress(Polvig8_emi) ne '' and fecAutorizacion > FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_emi;
+quit;
+
+proc append base=POLCOMP_DES_8_EMI data=POLCOMP_DES_8_VIG_EMI force; run;
+
+proc sort data=POLCOMP_DES_8_EMI(keep=Polvig8 inivig finvig llave1 NOMBRECOMPLETO)
+          out=POLCOMP_DES_8_EMI;
+  by llave1;
+run;
+
+data POLCOMP_DES_8_U_EMI;
+  set POLCOMP_DES_8_EMI;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+/* --- FAC --- */
+proc sql;
+  create table POLCOMP_DES_8_VIG_FAC as 
+  select min(Polvig8_fac) as Polvig8, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOMP_AFECT8
+  where compress(Polvig8_fac) ne '' and fecha_factura_final <= FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+
+  create table POLCOMP_DES_8_FAC as 
+  select max(Polvig8_fac) as Polvig8, inivig, finvig, NOMBRECOMPLETO, llave1_fac as llave1
+  from POLCOMP_AFECT8
+  where compress(Polvig8_fac) ne '' and fecha_factura_final > FecEstatus
+  group by inivig, finvig, NOMBRECOMPLETO, llave1_fac;
+quit;
+
+proc append base=POLCOMP_DES_8_FAC data=POLCOMP_DES_8_VIG_FAC force; run;
+
+proc sort data=POLCOMP_DES_8_FAC(keep=Polvig8 inivig finvig llave1 NOMBRECOMPLETO)
+          out=POLCOMP_DES_8_FAC;
+  by llave1;
+run;
+
+data POLCOMP_DES_8_U_FAC;
+  set POLCOMP_DES_8_FAC;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+
+/* 5) Aplicar al universo y asignar — EMI marca llave_cruce='8'; FAC no la toca */
+proc sql;
+  create table HIST_SINI_8 as
+  select a.*,
+         e.inivig  as ini_aux_emi,
+         e.finvig  as fin_aux_emi,
+         e.Polvig8 as Polvig_aux_emi,
+         f.inivig  as ini_aux_fac,
+         f.finvig  as fin_aux_fac,
+         f.Polvig8 as Polvig_aux_fac
+  from HIST_SINI_7 a
+  left join POLCOMP_DES_8_U_EMI e on a.llave1 = e.llave1
+  left join POLCOMP_DES_8_U_FAC f on a.llave2 = f.llave1;
+quit;
+
+proc sql;
+  /* polvig3_EMI por autorización */
+  update HIST_SINI_8
+    set llave_cruce = '8',
+        polvig3_EMI = compress(Polvig_aux_emi),
+        inivig3_EMI = compress(ini_aux_emi),
+        finvig3_EMI = compress(fin_aux_emi)
+  where (llave_cruce = '')
+    and compress(Polvig_aux_emi) ne ''
+    and ini_aux_emi ne '' and fin_aux_emi ne ''
+    and (fecAutorizacion between ini_aux_emi and fin_aux_emi);
+
+  /* polvig_2 por fecha_factura_final (no mueve llave_cruce) */
+  update HIST_SINI_8
+    set llave_cruce = '8',
+		polvig_2 = compress(Polvig_aux_fac),
+        inivig_2 = compress(ini_aux_fac),
+        finvig_2 = compress(fin_aux_fac)
+  where compress(Polvig_aux_fac) ne ''
+    and ini_aux_fac ne '' and fin_aux_fac ne ''
+    and (fecha_factura_final between ini_aux_fac and fin_aux_fac);
+quit;
+
+
+/* 6) Limpieza y resumen */
+proc sql;
+  alter table HIST_SINI_8 
+    drop ini_aux_emi, fin_aux_emi, Polvig_aux_emi,
+         ini_aux_fac, fin_aux_fac, Polvig_aux_fac;
+quit;
+
+proc sql;
+  create table resumen_llave8 as 
+  select llave_cruce, count(*) as cuenta
+  from HIST_SINI_8
+  group by 1
+  order by 1;
+quit;
+
+
+
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* LLAVE_CRUCE 9 */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+
+/* 0) Preparar POL_RAIZ y llaves (solo no asignados) */
+proc sql;
+  alter table HIST_SINI_8 add POL_RAIZ char(7);
+
+  update HIST_SINI_8 set POL_RAIZ = substr(compress(POL_HIBRIDA),1,7)
+  where llave_cruce = "" and compress(SR_ORIG) in ("GMC","APC");
+
+  update HIST_SINI_8 set POL_RAIZ = substr(compress(POL_HIBRIDA),1,6)
+  where llave_cruce = "" and compress(SR_ORIG) not in ("SAC","GMC","APC");
+
+  /* llaves base y específicas */
+  update HIST_SINI_8 set llave="", llave1="", llave2=""
+  where llave_cruce = "";
+
+  update HIST_SINI_8 set llave  = compress(POL_RAIZ)
+  where llave_cruce = "" and compress(POL_RAIZ) ne "";
+
+  update HIST_SINI_8 set llave1 = compress(llave)||compress(fecAutorizacion)
+  where llave_cruce = "" and compress(llave) ne "" and compress(fecAutorizacion) ne "";
+
+  update HIST_SINI_8 set llave2 = compress(llave)||compress(fecha_factura_final)
+  where llave_cruce = "" and compress(llave) ne "" and compress(fecha_factura_final) ne "";
+quit;
+
+
+/* 1) Fechas válidas (EMI y FAC) desde HIST */
+proc sql;
+  create table FECHAS_VAL9 as
+  select distinct llave, fecAutorizacion, fecha_factura_final
+  from HIST_SINI_8
+  where llave_cruce = "" and compress(llave) ne "";
+quit;
+
+
+/* 2) Universo de pólizas por raíz (quitando canceladas) */
+proc sql;
+  create table AUX_P9 as
+  select distinct t1.pol_raiz, t1.inivig, t1.finvig, t1.polizacompleta, t1.FecEstatus
+  from WORK.nueva_polcom t1
+  left join CANCELADAS t2
+    on compress(t1.polizacompleta)=t2.poliza
+  where t2.poliza is null
+    and compress(t1.polizacompleta) ne ""
+    and compress(t1.pol_raiz) ne "";
+quit;
+
+
+/* 3) Cruce por raíz + fechas y armado de candidatos EMI/FAC */
+proc sql;
+  create table POLCOMP_PR9 as
+  select a.*, b.fecAutorizacion, b.fecha_factura_final
+  from AUX_P9 a
+  inner join FECHAS_VAL9 b
+    on compress(a.pol_raiz)=compress(b.llave);
+
+  alter table POLCOMP_PR9 
+    add Polvig9_emi char(12),
+        Polvig9_fac char(12),
+        llave1_emi   char(200),
+        llave1_fac   char(200);
+quit;
+
+proc sql;
+  /* EMI: por fecAutorizacion */
+  update POLCOMP_PR9
+    set Polvig9_emi = polizacompleta
+  where compress(fecAutorizacion) ne ""
+    and fecAutorizacion between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* FAC: por fecha_factura_final */
+  update POLCOMP_PR9
+    set Polvig9_fac = polizacompleta
+  where compress(fecha_factura_final) ne ""
+    and fecha_factura_final between inivig and finvig
+    and compress(polizacompleta) ne "";
+
+  /* llaves 1 específicas */
+  update POLCOMP_PR9 set llave1_emi = compress(pol_raiz)||compress(fecAutorizacion);
+  update POLCOMP_PR9 set llave1_fac = compress(pol_raiz)||compress(fecha_factura_final);
+quit;
+
+
+/* 4) Desempate por FecEstatus (dos ramas) */
+
+/* --- EMI --- */
+proc sql;
+  create table POLCOMP_DES_9_VIG_EMI as
+  select min(Polvig9_emi) as Polvig9, inivig, finvig, llave1_emi as llave1
+  from POLCOMP_PR9
+  where compress(Polvig9_emi) ne '' and fecAutorizacion <= FecEstatus
+  group by inivig, finvig, llave1_emi;
+
+  create table POLCOMP_DES_9_EMI as
+  select max(Polvig9_emi) as Polvig9, inivig, finvig, llave1_emi as llave1
+  from POLCOMP_PR9
+  where compress(Polvig9_emi) ne '' and fecAutorizacion > FecEstatus
+  group by inivig, finvig, llave1_emi;
+quit;
+
+proc append base=POLCOMP_DES_9_EMI data=POLCOMP_DES_9_VIG_EMI force; run;
+
+proc sort data=POLCOMP_DES_9_EMI(keep=Polvig9 inivig finvig llave1) out=POLCOMP_DES_9_EMI;
+  by llave1;
+run;
+
+data POLCOMP_DES_9_U_EMI;
+  set POLCOMP_DES_9_EMI;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+/* --- FAC --- */
+proc sql;
+  create table POLCOMP_DES_9_VIG_FAC as
+  select min(Polvig9_fac) as Polvig9, inivig, finvig, llave1_fac as llave1
+  from POLCOMP_PR9
+  where compress(Polvig9_fac) ne '' and fecha_factura_final <= FecEstatus
+  group by inivig, finvig, llave1_fac;
+
+  create table POLCOMP_DES_9_FAC as
+  select max(Polvig9_fac) as Polvig9, inivig, finvig, llave1_fac as llave1
+  from POLCOMP_PR9
+  where compress(Polvig9_fac) ne '' and fecha_factura_final > FecEstatus
+  group by inivig, finvig, llave1_fac;
+quit;
+
+proc append base=POLCOMP_DES_9_FAC data=POLCOMP_DES_9_VIG_FAC force; run;
+
+proc sort data=POLCOMP_DES_9_FAC(keep=Polvig9 inivig finvig llave1) out=POLCOMP_DES_9_FAC;
+  by llave1;
+run;
+
+data POLCOMP_DES_9_U_FAC;
+  set POLCOMP_DES_9_FAC;
+  by llave1;
+  if last.llave1 then output;
+run;
+
+
+/* 5) Aplicar y asignar — EMI marca llave_cruce='9'; FAC no la toca */
+proc sql;
+  create table HIST_SINI_9 as
+  select a.*,
+         e.inivig  as ini_aux_emi,
+         e.finvig  as fin_aux_emi,
+         e.Polvig9 as Polvig_aux_emi,
+         f.inivig  as ini_aux_fac,
+         f.finvig  as fin_aux_fac,
+         f.Polvig9 as Polvig_aux_fac
+  from HIST_SINI_8 a
+  left join POLCOMP_DES_9_U_EMI e on a.llave1 = e.llave1
+  left join POLCOMP_DES_9_U_FAC f on a.llave2 = f.llave1;
+quit;
+
+proc sql;
+  /* polvig3_EMI (autorización) */
+  update HIST_SINI_9
+    set llave_cruce = '9',
+        polvig3_EMI = compress(Polvig_aux_emi),
+        inivig3_EMI = compress(ini_aux_emi),
+        finvig3_EMI = compress(fin_aux_emi)
+  where (llave_cruce = '')
+    and compress(Polvig_aux_emi) ne ''
+    and ini_aux_emi ne '' and fin_aux_emi ne ''
+    and (fecAutorizacion between ini_aux_emi and fin_aux_emi);
+
+  /* polvig_2 (factura final) */
+  update HIST_SINI_9
+    set llave_cruce = '9',
+		polvig_2 = compress(Polvig_aux_fac),
+        inivig_2 = compress(ini_aux_fac),
+        finvig_2 = compress(fin_aux_fac)
+  where compress(Polvig_aux_fac) ne ''
+    and ini_aux_fac ne '' and fin_aux_fac ne ''
+    and (fecha_factura_final between ini_aux_fac and fin_aux_fac);
+quit;
+
+
+/* 6) Limpieza y resumen (solo auxiliares; conservamos llaves por trazabilidad) */
+proc sql;
+  alter table HIST_SINI_9 
+    drop ini_aux_emi, fin_aux_emi, Polvig_aux_emi,
+         ini_aux_fac, fin_aux_fac, Polvig_aux_fac;
+quit;
+
+proc sql;
+  create table resumen_llave9 as
+  select llave_cruce, count(*) as cuenta
+  from HIST_SINI_9
+  group by 1
+  order by 1;
+quit;
+
+
+
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+/* ESCALÓN FINAL — LLAVE_CRUCE 10 (Fallback por POLIZA)                                          */
+/* Toma la mejor vigencia por póliza de nueva_polcom2 y la aplica a lo que aún no se asignó.     */
+/* %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% */
+
+/* A1) Base de vigencias por POLIZA (sin canceladas) */
+proc sql;
+  create table _pol_vig_base as
+  select  
+         compress(t1.polizacompleta) as poliza_key length=40,
+         t1.inivig, t1.finvig, t1.fecestatus
+  from WORK.nueva_polcom t1
+  left join CANCELADAS t2
+    on compress(t1.polizacompleta) = t2.poliza
+  where t2.poliza is null
+    and compress(t1.polizacompleta) ne "";
+quit;
+
+/* A2) Elegir mejor vigencia por POLIZA: FecEstatus desc, luego finvig desc (top-1) */
+proc sort data=_pol_vig_base out=_pol_vig_base_s;
+  by poliza_key descending fecestatus descending finvig;
+run;
+
+data _pol_vig_actual;
+  set _pol_vig_base_s;
+  by poliza_key descending fecestatus descending finvig;
+  if first.poliza_key then output;
+  keep poliza_key inivig finvig;
+run;
+
+/* A3) Preparar HIST: marcar remanentes como '10' y precalcular poliza_key */
+data HIST_SINI_10_prep;
+  length llave_cruce $2 poliza_key $40;
+  set HIST_SINI_9;
+
+  if missing(strip(llave_cruce)) then llave_cruce = '10';
+
+  /* normaliza la póliza: mayúsculas, sin espacios ni puntuación */
+  poliza_key = upcase(compress(strip(poliza), , 'sp'));
+run;
+
+/* A4) MERGE por poliza_key (evita sort interno de PROC SQL) */
+proc sort data=HIST_SINI_10_prep; by poliza_key; run;
+proc sort data=_pol_vig_actual;   by poliza_key; run;
+
+data HIST_SINI_10J;
+  merge HIST_SINI_10_prep(in=a)
+        _pol_vig_actual(in=b rename=(inivig=ini_fallback finvig=fin_fallback));
+  by poliza_key;
+  if a;
+run;
+
+/* A5) Asignar fallback: llena solo si siguen vacíos (EMI y FAC coherentes) */
+data HIST_SINI_10;
+  length 
+    polvig3_EMI polvig_2 $12
+    inivig3_EMI finvig3_EMI inivig_2 finvig_2 $8   /* yyyymmdd como texto */
+    _ini _fin $8
+    _pol $32
+  ;
+  set HIST_SINI_10J;
+
+  /* Normaliza fallback (numérico -> YYYYMMDD texto) */
+  if not missing(ini_fallback) then do;
+    select (vtype(ini_fallback));
+      when ('N') _ini = put(ini_fallback, yymmdd8.);
+      when ('C') _ini = compress(strip(ini_fallback));
+      otherwise  _ini = '';
+    end;
+  end; else _ini = '';
+
+  if not missing(fin_fallback) then do;
+    select (vtype(fin_fallback));
+      when ('N') _fin = put(fin_fallback, yymmdd8.);
+      when ('C') _fin = compress(strip(fin_fallback));
+      otherwise  _fin = '';
+    end;
+  end; else _fin = '';
+
+  /* póliza como texto limpio */
+  _pol = compress(strip(poliza));
+
+  if llave_cruce='10' then do;
+    /* EMI */
+    if missing(polvig3_EMI) then do;
+      polvig3_EMI = _pol;
+      inivig3_EMI = _ini;
+      finvig3_EMI = _fin;
+    end;
+    /* FAC */
+    if missing(polvig_2) then do;
+      polvig_2 = _pol;
+      inivig_2 = _ini;
+      finvig_2 = _fin;
+    end;
+  end;
+
+  drop _ini _fin _pol ini_fallback fin_fallback poliza_key;
+run;
+
+
+/* A6) Relleno final: asegura que FAC no quede vacío si EMI existe */
+data HIST_SINI_11;
+  set HIST_SINI_10;
+  if missing(polvig_2)   then polvig_2   = polvig3_EMI;
+  if missing(inivig_2)   then inivig_2   = inivig3_EMI;
+  if missing(finvig_2)   then finvig_2   = finvig3_EMI;
+run;
+
+/* A7) Resúmenes */
+proc sql;
+  /* Conteo simple por llave_cruce */
+  create table resumen_polvig3 as 
+  select llave_cruce, count(*) as cuenta
+  from HIST_SINI_11
+  group by 1
+  order by 1;
+
+  /* Porcentaje por llave_cruce respecto al total final */
+  create table cifras_llave_cruce as 
+  select 
+    llave_cruce,
+    count(*) as f,
+    round(100 * calculated f / (select count(*) from HIST_SINI_11), 0.01) as p
+  from HIST_SINI_11
+  group by 1
+  order by 1;
+quit;
+
+
+
+/******************
+**************************************************************************************
+******************************************************************************************
+**************************** IMPORTAR CATALOGO DE pool
+**************************************************************************************
+******************************************************************************************
+**/
+/* Catálogo de pool correcto */
+
+proc import datafile="/salud/BI_038_13_ST/ATC/Programas/PoolsgerDesdeBases.csv"
+ 
+	out=poolsdesdebases replace dbms=csv;
+
+	guessingrows=max;
+
+run;
+
+/* ===================== ENRIQUECIMIENTO CON T_NEG Y TCAR ===================== */
+proc sql;
+    create table cat_pool_comp as 
+    select distinct 
+        compress(poliza) as poliza, 
+        compress(pool) as pool, 
+        npool as npool
+    from  poolsdesdebases;
+quit;
+
+
+proc sql;
+    create table HistMov_PoolCorr2 as
+    select 
+        a.*,
+		c.pool as pool_ok,
+        c.npool as npool_ok
+    from HIST_SINI_11 as a
+    left join cat_pool_comp as c
+        on compress(a.polvig3_EMI) = c.poliza;
+quit;
+
+
+
+/*****************************************************************************************************
+*****************************************************************************************************
+*****************************************************************************************************
+*****************************************************************************************************
+*******************************************CAMPOS CALCULADOS*****************************************
+*****************************************************************************************************
+*****************************************************************************************************
+*****************************************************************************************************
+*****************************************************************************************************
+*******************************************************************************************************/
+
+
+
+/*********************************************dur_sin**************************************/
+
+data HIST_SINI_12; /* si quieres modificar la misma tabla */
+    set HistMov_PoolCorr2;
+
+    /* Crear la llave combinando AFECTADO y FEC_NACAFE sin espacios */
+    LLAVECATFEC = cats(
+        compress(AFECTADO), /* elimina espacios en AFECTADO */
+        FEC_NACAFE           /* ya en formato texto AAAAMMDD */
+    );
+run;
+
+proc sql;
+    create table CATFEC as
+    select distinct * 
+    from CATFEC.CMN202509;
+quit;
+
+proc sort data=CATFEC out=CATFEC_sorted;
+  by RFC MIN_FALT;           /* ordena para definir la “primera” */
+run;
+
+proc sort data=CATFEC_sorted nodupkey out=CATFEC_UNICO;
+  by RFC;                    /* conserva la 1a por RFC */
+run;
+
+
+proc sql;
+    create table FINAL_UNIDO as
+    select 
+        f.*, /* selecciona todas las columnas de FINAL_FINAL */
+        c.MIN_FALT /* solo la columna MIN_FALT de CATFEC */
+    from 
+        HIST_SINI_12 as f
+    left join 
+        CATFEC_UNICO as c
+    on 
+        
+        f.LLAVECATFEC = c.RFC
+		order by soli;
+quit;
+
+
+
+/* FINAL_UNIDO + dur_sin + dur_alt */
+data FINAL_UNIDO_DUR;
+  set FINAL_UNIDO;
+
+  length MIN_FALT_d FEC_PRIGAS_d FEC_EST_OC_d 8;
+  format MIN_FALT_d FEC_PRIGAS_d FEC_EST_OC_d date9.;
+
+  /* --- Normaliza MIN_FALT a SAS date --- */
+  if vtype(MIN_FALT) = 'N' then do;
+    if 18000101 <= MIN_FALT <= 21991231 then 
+      MIN_FALT_d = inputn( putn(MIN_FALT, 'z8.'), 'yymmdd8.' );
+    else 
+      MIN_FALT_d = MIN_FALT; /* ya es SAS date */
+  end;
+  else MIN_FALT_d = inputn(strip(MIN_FALT), 'yymmdd8.');
+
+  /* --- Normaliza FEC_PRIGAS a SAS date --- */
+  if vtype(FEC_PRIGAS) = 'N' then do;
+    if 18000101 <= FEC_PRIGAS <= 21991231 then 
+      FEC_PRIGAS_d = inputn( putn(FEC_PRIGAS, 'z8.'), 'yymmdd8.' );
+    else 
+      FEC_PRIGAS_d = FEC_PRIGAS;
+  end;
+  else FEC_PRIGAS_d = inputn(strip(FEC_PRIGAS), 'yymmdd8.');
+
+  /* --- Normaliza FEC_EST_OC (alta en Individual) a SAS date --- */
+  if vtype(FEC_EST_OC) = 'N' then do;
+    if 18000101 <= FEC_EST_OC <= 21991231 then 
+      FEC_EST_OC_d = inputn( putn(FEC_EST_OC, 'z8.'), 'yymmdd8.' );
+    else 
+      FEC_EST_OC_d = FEC_EST_OC;
+  end;
+  else FEC_EST_OC_d = inputn(strip(FEC_EST_OC), 'yymmdd8.');
+
+  /* --- dur_sin: años enteros MIN_FALT -> FEC_PRIGAS --- */
+  if nmiss(MIN_FALT_d, FEC_PRIGAS_d) = 0 then
+    dur_sin = max(0, floor( yrdif(MIN_FALT_d, FEC_PRIGAS_d, 'ACT/ACT') ));
+  else dur_sin = .;
+
+	 /* --- dur_alt: años enteros MIN_FALT -> FEC_EST_OC (antigüedad en Individual) --- */
+	if nmiss(MIN_FALT_d, FEC_EST_OC_d) = 0 then
+	  dur_alt = max(0, floor( yrdif(MIN_FALT_d, FEC_EST_OC_d, 'ACT/ACT') ));
+	else dur_alt = .;
+
+run;
+
+/* ============================================== */
+/* 1) Normaliza ICD y calcula el año (de FEC_CONT) */
+/* ============================================== */
+
+data HIST_SOLI_ICD_ANUAL;
+  set FINAL_UNIDO_DUR(keep=siniestro CLV_ICD10 reserva FEC_CONT);
+  length CLV $32 ANIO 8;
+
+  /* Mantener siniestro como texto */
+  SINIESTRO = strip(siniestro);
+
+  /* Normalizar ICD */
+  CLV = upcase(strip(CLV_ICD10));
+
+  /* Extraer año (por ejemplo de 202303  2023) */
+  if not missing(FEC_CONT) then ANIO = input(substr(left(FEC_CONT),1,4), 8.);
+run;
+
+
+/* ============================================== */
+/* 2) Suma de gasto/reserva por siniestro–año–ICD */
+/* ============================================== */
+
+proc sql;
+  create table ICD_RESUMEN_ANUAL as
+  select 
+      SINIESTRO,
+      ANIO,
+      CLV,
+      sum(reserva) as GASTO_TOTAL
+  from HIST_SOLI_ICD_ANUAL
+  where not missing(CLV)
+  group by SINIESTRO, ANIO, CLV;
+quit;
+
+
+/* ============================================== */
+/* 3) Selecciona el ICD con mayor gasto por año   */
+/* ============================================== */
+
+proc sort data=ICD_RESUMEN_ANUAL;
+  by SINIESTRO ANIO descending GASTO_TOTAL descending CLV;
+run;
+
+data ICD_MAX_SINIESTRO_ANIO;
+  set ICD_RESUMEN_ANUAL;
+  by SINIESTRO ANIO;
+  if first.ANIO then output;
+run;
+
+
+/* ============================================== */
+/* 4) Une al universo base (por siniestro y año)  */
+/* ============================================== */
+
+data FINAL_BASE;
+  set FINAL_UNIDO_DUR;
+  length SINIESTRO $16 ANIO 8;
+
+  SINIESTRO = strip(siniestro);
+  if not missing(FEC_CONT) then ANIO = input(substr(left(FEC_CONT),1,4), 8.);
+run;
+
+
+proc sql;
+  create table FINAL_UNIDO_PLUS_ANUAL as
+  select a.*,
+         b.CLV as ICD10_GAS,
+         b.GASTO_TOTAL as GASTO_MAX_ANIO
+  from FINAL_BASE as a
+  left join ICD_MAX_SINIESTRO_ANIO as b
+    on a.SINIESTRO = b.SINIESTRO
+   and a.ANIO = b.ANIO;
+quit;
+
+
+
+
+
+
+data FINAL_CON_EDAD;
+  set FINAL_UNIDO_PLUS_ANUAL;
+
+  /* -- Asegura FEC_NACAFE_d aquí (por si no viene arrastrada) -- */
+  length FEC_NACAFE_d 8;
+  format FEC_NACAFE_d date9.;
+  if missing(FEC_NACAFE_d) then do;
+    if vtype(FEC_NACAFE)='N' then do;
+      if 18000101 <= FEC_NACAFE <= 21991231 then
+        FEC_NACAFE_d = inputn( putn(FEC_NACAFE,'z8.'), 'yymmdd8.' );
+      else FEC_NACAFE_d = FEC_NACAFE;  /* ya es SAS date */
+    end;
+    else do;
+      /* más robusto: intenta parseo flexible */
+      FEC_NACAFE_d = inputn(strip(FEC_NACAFE), 'anydtdte.');
+    end;
+  end;
+
+  /* -- Normaliza INIVIG3_EMI (yyyymmdd) a SAS date -- */
+  length INIVIG3_EMI_d 8; format INIVIG3_EMI_d date9.;
+  if not missing(INIVIG3_EMI) then do;
+    if vtype(INIVIG3_EMI)='N' then
+      INIVIG3_EMI_d = inputn( putn(INIVIG3_EMI,'z8.'), 'yymmdd8.' );
+    else
+      INIVIG3_EMI_d = inputn(strip(INIVIG3_EMI), 'yymmdd8.');
+  end;
+
+  /* -- Edad al inicio de vigencia -- */
+  length EDAD_CONTABLE 8;
+  if nmiss(FEC_NACAFE_d, INIVIG3_EMI_d)=0 then
+    EDAD_CONTABLE = floor( yrdif(FEC_NACAFE_d, INIVIG3_EMI_d, 'AGE') );
+  else EDAD_CONTABLE = 999;
+run;
+
+
+/* ===================== IMPORTACIÓN DE TODOS LOS NO VIGENTES ===================== */
+proc import file="/salud/BI_038_13_ST/BASES/inf.xlsx"
+    out=inf
+    dbms=xlsx
+    replace;
+	sheet="Factores";
+    getnames=yes;
+run;
+
+data INF_CAT_CLEAN;
+  set inf;
+  length CIERRE_C $6;
+  /* normaliza Cierre a texto z6 */
+  if vtype(Cierre)='N' then CIERRE_C = put(Cierre, z6.);
+  else                     CIERRE_C = strip(Cierre);
+
+  /* Normaliza Indice a factor:
+     - Si viene como "100.9%" -> 1.009
+     - Si viene como 100.9     -> 1.009
+     - Si ya viene como 1.009  -> se deja igual
+  */
+  length Indice_num 8;
+  if vtype(Indice)='C' then do;                    
+    _raw = compress(Indice, ' %');                  
+    _val = input(_raw, best32.);
+    if _val > 3 then Indice_num = _val / 100;      
+    else              Indice_num = _val;           
+  end;
+  else do;                                        
+    _val = Indice;
+    /* si está con formato percent. el valor ya es 1.0085, lo dejamos */
+    if find(upcase(vformat(Indice)),'PERCENT') then Indice_num = _val;
+    else if _val > 3 then Indice_num = _val / 100;  
+    else                Indice_num = _val;       
+  end;
+
+  keep Cierre Año  Indice Indice_num "Valor AMIS SALUD"n Inflacion;
+run;
+
+/* ===============================================
+   Unir reservas con índice de inflación
+   RVA_INF = RESERVA * Indice_num
+   =============================================== */
+proc sql;
+  create table FINAL_UNIDO_INFLA as
+  select 
+    f.*,
+    i.inflacion,
+    /* calculo de la reserva ajustada por inflación */
+    f.RESERVA * i.inflacion as RVA_INF
+  from FINAL_CON_EDAD as f
+  left join INF_CAT_CLEAN as i
+    on f.FEC_CONT = i.Cierre;
+quit;
+
+
+/*** crea catalogo de MEDICO DE MAYOR GASTO ****/
+proc sql;
+create table CAT_MDMG as 
+select distinct siniestro,SUCURSALES_FINAL,SUM(reserva) AS reserva from FINAL_UNIDO_INFLA
+where FAMILIA_FINAL = 'MEDICOS'
+group by 1,2;
+quit;
+
+proc sort
+data=CAT_MDMG
+out=CAT_MDMG1;
+by siniestro reserva;
+RUN;
+
+data MDMG;
+	set CAT_MDMG1;
+	by  siniestro;
+		if last.siniestro then output MDMG;
+run;
+
+/*--*/
+
+
+/*ASIGNAMOS Médico de mayor gasto ÚNICa*/
+
+PROC SQL; CREATE TABLE BASE_ AS
+SELECT t1.*,t2.SUCURSALES_FINAL as MEDGAS FROM FINAL_UNIDO_INFLA T1 left join
+MDMG t2 on (t1.siniestro=t2.siniestro);
+
+create table CPfin_1 as
+select Sum(reserva) as reserva, fec_cont from FINAL_UNIDO_INFLA
+group by 2;
+quit;
+
+/*CREAMOS TIPO DE PAGO*/
+
+data base_;
+set base_;
+if tipo_sol in('U','P','T','I','D','A','C') then tipo_pago='P';
+if tipo_sol in('R','G','V','E') then tipo_pago='R';
+
+/*CREAMOS TIPO DE PAGO*/
+if tipo_pago='' then tipo_pago='N';
+run;
+
+/* calculo factira de mayor gasto*/
+
+data base_;
+set base_;
+fec_factg_ = fecha_factura_final;
+
+/*homologación NH_aten*/
+
+NH_ATEN=tranwrd(NH,"N.H. ","");
+
+/************************ 9.1 Catalogo monto total *****/
+
+paso_med='MEDICOS';
+paso_hos='HOSPITAL';
+paso_far='FARMACIA';
+paso_lab='LABORATORIO Y GABINETE';
+paso_otr='OTROS';
+paso_int='INTERNACIONAL';
+run;
+
+data Pagado;
+set WORK.FINAL_UNIDO_INFLA;
+llave2=compress(Siniestro||reclam||T_Pago||FAMILIA_FINAL);
+llave3=compress(Siniestro||reclam||T_Pago);
+run;
+
+/*distribución reembolso*/
+
+PROC SQL;
+   CREATE TABLE Monto_fam AS 
+   SELECT t1.llave2, 
+          sum(t1.MONT_AUT) as TOT
+      FROM WORK.PAGADO t1
+	  group by t1.llave2;
+
+   CREATE TABLE Monto_tot AS 
+   SELECT t1.llave3, 
+          sum(t1.MONT_AUT) as TOT
+      FROM WORK.PAGADO t1
+	  group by t1.llave3;
+QUIT;
+
+data base_;
+set base_;
+llave_tot=siniestro||soli||tipo_pago;
+
+llave_med=compress(llave_tot||paso_med);
+llave_hos=compress(llave_tot||paso_hos);
+llave_far=compress(llave_tot||paso_far);
+llave_lab=compress(llave_tot||paso_lab);
+llave_otr=compress(llave_tot||paso_otr);
+llave_int=compress(llave_tot||paso_int);
+run;
+
+
+PROC SQL;
+   CREATE TABLE base_ AS 
+   SELECT t1.*, 
+          t2.TOT as TOT_med
+      FROM base_ t1
+           LEFT JOIN WORK.MONTO_FAM t2 ON (t1.llave_med = t2.llave2);
+
+   CREATE TABLE base_ AS 
+   SELECT t1.*, 
+          t2.TOT as TOT_hos
+      FROM base_ t1
+           LEFT JOIN WORK.MONTO_FAM t2 ON (t1.llave_hos = t2.llave2);
+
+   CREATE TABLE base_ AS 
+   SELECT t1.*, 
+          t2.TOT as TOT_far
+      FROM base_ t1
+           LEFT JOIN WORK.MONTO_FAM t2 ON (t1.llave_far = t2.llave2);
+
+   CREATE TABLE base_ AS 
+   SELECT t1.*, 
+          t2.TOT as TOT_lab
+      FROM base_ t1
+           LEFT JOIN WORK.MONTO_FAM t2 ON (t1.llave_lab = t2.llave2);
+
+   CREATE TABLE base_ AS 
+   SELECT t1.*, 
+          t2.TOT as TOT_otr
+      FROM base_ t1
+           LEFT JOIN WORK.MONTO_FAM t2 ON (t1.llave_otr = t2.llave2);
+
+   CREATE TABLE base_ AS 
+   SELECT t1.*, 
+          t2.TOT as TOT_int
+      FROM base_ t1
+           LEFT JOIN WORK.MONTO_FAM t2 ON (t1.llave_int = t2.llave2);
+
+   CREATE TABLE base_ AS 
+   SELECT t1.*, 
+          t2.TOT as TOT_reembolso
+      FROM base_ t1
+           LEFT JOIN WORK.MONTO_TOT t2 ON (t1.llave_tot = t2.llave3);
+QUIT;
+
+/*se reasigna la reserva por familia*/
+
+data base_;
+set base_;
+M_med=Round(Tot_med*(Reserva/TOT_reembolso),.02);
+M_hos=Round(Tot_hos*(Reserva/TOT_reembolso),.02);
+M_lab=Round(Tot_lab*(Reserva/TOT_reembolso),.02);
+M_otr=Round(Tot_otr*(Reserva/TOT_reembolso),.02);
+M_int=Round(Tot_int*(Reserva/TOT_reembolso),.02);
+M_far=Round(Tot_far*(Reserva/TOT_reembolso),.02);
+
+
+if M_med='' and FAMILIA_FINAL='MEDICOS' THEN M_med=RESERVA;
+if M_hos='' and FAMILIA_FINAL='HOSPITAL' THEN M_hos=RESERVA;
+if M_far='' and FAMILIA_FINAL='FARMACIA' THEN M_far=RESERVA;
+if M_otr='' and FAMILIA_FINAL='OTROS' THEN M_otr=RESERVA;
+if M_int='' and FAMILIA_FINAL='INTERNACIONAL' THEN M_int=RESERVA;
+if M_lab='' and FAMILIA_FINAL='LABORATORIO Y GABINATE' THEN M_lab=RESERVA;
+
+
+if M_med=round(M_med,0.01);
+if M_hos=round(M_hos,0.01);
+if M_far=round(M_far,0.01);
+if M_otr=round(M_otr,0.01);
+if M_int=round(M_int,0.01);
+if M_lab=round(M_lab,0.01);if M_med='' then M_med=0;
+if M_hos='' then M_hos=0;
+if M_far='' then M_far=0;
+if M_otr='' then M_otr=0;
+if M_int='' then M_int=0;
+if M_lab='' then M_lab=0;
+
+M_NI=round(RESERVA-M_med-M_hos-M_far-M_otr-M_int-M_lab,.01);
+run;
+
+data base_;
+set base_;
+if FEC_PRIGAS='       .' then FEC_PRIGAS='19000101';
+if FEC_EST_OC='       .' then FEC_EST_OC='19000101';
+if FEC_NACAFE='       .' then FEC_NACAFE='19000101';
+
+m_otros=m_lab+m_otr;
+RUN;
+
+data base_;
+set base_;
+Drop llave_med llave_hos llave_far llave_otr llave_int llave_lab TOT_med TOT_hos TOT_far TOT_lab TOT_otr TOT_int TOT_reembolso;
+run;
+
+proc sql;
+	create table polizarioAlan as 
+	select * from POLI.POLIZARIO_202509;
+quit;
+
+proc sql;
+create table base_2 as 
+select 
+    a.*, 
+   b.AGTE AS AGTE_OK,
+   b.TCAR as TCAR_POLIZARIO,
+   b.FINI,
+   b.FVEN
+from base_ as a
+left join WORK.POLIZARIOALAN as b
+on a.polvig3_EMI = b.poliza;
+quit;
+
+
+
+data HISINI_11COPY;
+    set base_2;
+    length fechdict_ok $8; /* nueva columna de 8 caracteres */
+
+    /* Verifica si FechaDictamen no está vacío y asigna el formato; si es vacío, lo deja vacío */
+    if not missing(FechaDictamen) then 
+        fechdict_ok = put(FechaDictamen, yymmddn8.);
+    else 
+        FechaDictamen = "";
+
+    /* Asigna 'ND' a tneg si está vacío */
+    if missing(T_NEG_edu) then T_NEG_edu = 'ND';
+
+    if missing(NH) then NH = 'ND';
+    if missing(GamaHospDesc) then GamaHospDesc = 'ND';
+
+    /* Asigna 'ND' a pool si está vacío */
+    if missing(pool_edu) then pool_edu = 'ND';
+
+    /* Asigna 'ND' a NH_ATEN si está vacío */
+    if missing(NH_ATEN) then NH_ATEN = 'ND';
+
+    /* Asigna 'ND' a CIUDAD si está vacío */
+    if missing(CIUDAD) then CIUDAD = 'ND';
+
+    /* Asigna 'ND' a ESTADO si está vacío */
+    if missing(ESTADO) then ESTADO = 'ND';
+
+    /* Asigna 'ND' a ICD10_GAS si está vacío */
+    if missing(ICD10_GAS) then ICD10_GAS = 'ND';
+
+	if missing(AGTE_OK) then AGTE_OK = 'ND';
+
+    /* Reemplaza puntos por 99 en dur_sin, dur_alt y EDAD */
+    if dur_sin = '.' then dur_sin = 999;
+    if dur_alt = '.' then dur_alt = 999;
+run;
+
+
+
+data HISINI_FINAL;
+    set HISINI_11COPY;
+    drop llaveMAX M_lab FecMinDictamen llave_cruce RECLAM PRESTADORDICT FecIniVig2 FecIniVig FecFinVig poliza_aux POL_HIBRIDA fecha_val
+        tneg_edu paso_med paso_hos paso_far paso_lab paso_otr paso_int llave_tot MEDGAS Inflacion FEC_NACAFE_d FEC_CONT_d
+        soli_n LLAVECATFEC MIN_FALT MIN_FALT_d FEC_PRIGAS_d FEC_EST_OC_d tipoprest llaveMXP MXP MXP_CAT rfc_bien Sucursales_bien
+        rfc_final_u INIVIG3_EMI_d es_generico Sucursales_MXP RFC_HISTSINI NOM Sucursales_cat RFC_gen_fact fecha_factura2 fecha_factura_final
+        RfcFacturaCLL NumFacturaCLL prest_final servicio FechaDictamen factura FecFacturaCLL rfc_bien_key	cveprestador CvePrestador_key nombrecomun FAMILIA_CAT;
+run;
+
+
+data HISINI_FINAL;
+    set HISINI_FINAL;
+    rename RFC_FINAL = RFC_PRES
+           SUCURSALES_FINAL = PREST
+           FAMILIA_FINAL = FAMILIA
+           EDAD_CONTABLE = EDAD
+           pool_edu = POOL
+           T_NEG_EDU = TNEG
+           TCAR_EDU = TCAR
+		   M_hos = M_HOSP
+		   M_otr = M_OTROS
+		   M_far = M_FARM
+		   fecAutorizacion = fectmindict;
+run;
+
+data HISINI_FINAL_ORD;
+  length TCAR $12;  /* Fuerza longitud de 12 */
+  retain 
+    FEC_CONT SINIESTRO POLIZA SOLI RESERVA TITULAR AFECTADO FEC_MOV FEC_EST_OC 
+    FEC_PRIGAS SUBRAMO CLV_ICD10 SEX_AFE FEC_NACAFE NUM_CONSE DED COA DES_CIR CVE_CPT 
+    TIPO_SOL ESTATUS TERRITORIO SR_ORIG SISTEMA RVA_BD numatencion numfolio numdictamen Tipoaut 
+    t_pago fec_fact mont_aut fectmindict fecha_factura 
+    RFC_PRES PREST FAMILIA
+    NH GamaHospDesc ciudad estado VIGENCIA dur_sin dur_alt ICD10_GAS EDAD RVA_INF 
+    tipo_pago fec_factg_ NH_ATEN M_med M_HOSP M_OTROS M_int M_FARM M_NI POOL TNEG TCAR 
+    polvig3_EMI inivig3_EMI finvig3_EMI polvig_2 inivig_2 finvig_2 fechdict_ok
+  ;
+  set HISINI_FINAL;
+
+  if missing(TCAR)        and not missing(TCAR_POLIZARIO) then TCAR = TCAR_POLIZARIO;
+  if missing(inivig3_EMI) and not missing(FINI)           then inivig3_EMI = FINI;
+  if missing(finvig3_EMI) and not missing(FVEN)           then finvig3_EMI = FVEN;
+  if missing(inivig_2)    and not missing(FINI)           then inivig_2    = FINI;
+  if missing(finvig_2)    and not missing(FVEN)           then finvig_2    = FVEN;
+run;
+
+
+
+/* =====================  ===================== */
+proc import file="/salud/BI_038_11_SF/SINI_TOT/Target/POL_SAC.dbf"
+    out=POL_SAC
+    dbms=dbf
+    replace;
+run;
+
+/* ===================== ===================== */
+proc import file="/salud/BI_038_11_SF/SINI_TOT/Target/POL_SAI.dbf"
+    out=POL_SAI
+    dbms=dbf
+    replace;
+run;
+
+
+proc sql;
+	create table finalchido as
+	select t1.*, t2.FEC_INI,t2.FEC_VEN
+	from HISINI_FINAL_ORD as t1
+	left join POL_SAC as t2
+	on t1.polvig3_EMI = t2.Poliza;
+quit;
+
+data finalchido_updated;
+    set finalchido;
+
+    /* Solo si el ramo es SAC */
+    if SR_ORIG = 'SAC' then do;
+        /* Si inivig3_EMI está vacío, asignar FEC_INI */
+        if missing(inivig3_EMI) and not missing(FEC_INI) then inivig3_EMI = FEC_INI;
+
+        /* Si finvig_2 está vacío, asignar FEC_VEN */
+        if missing(finvig_2) and not missing(FEC_VEN) then finvig_2 = FEC_VEN;
+    end;
+run;
+
+
+proc sql;
+	create table finalchido_updated2 as
+	select t1.*, t2.FEC_INI as FEC_INI_SAI,t2.FEC_VEN AS FEC_VEN_SAI
+	from finalchido_updated as t1
+	left join POL_SAI as t2
+	on t1.polvig3_EMI = t2.Poliza;
+quit;
+
+data finalchido_updated3;
+    set finalchido_updated2;
+
+    /* Solo si el ramo es SAC */
+    if SR_ORIG = 'SAI' then do;
+        /* Si inivig3_EMI está vacío, asignar FEC_INI */
+        if missing(inivig3_EMI) and not missing(FEC_INI_SAI) then inivig3_EMI = FEC_INI_SAI;
+
+        /* Si finvig_2 está vacío, asignar FEC_VEN */
+        if missing(finvig_2) and not missing(FEC_VEN_SAI) then finvig_2 = FEC_VEN_SAI;
+    end;
+run;
+
+
+
+/******************
+**************************************************************************************
+******************************************************************************************
+**************************** IMPORTAR CATALOGO DE CSRAMO *********************************
+**************************************************************************************
+******************************************************************************************
+**/
+
+
+/* Catálogo de ramo en colectivas */
+proc sql;
+create table Ramo_COL as 
+select distinct 
+    upcase(compress(poliza)) as poliza,
+    csramo as ramo_col
+from WORK.NUEVA_POLCOL;
+quit;
+
+/* Catálogo de ramo en individuales */
+proc sql;
+create table Ramo_IND as 
+select distinct 
+    upcase(compress(PolizaCompleta)) as poliza,
+    csramo as ramo_ind
+from WORK.NUEVA_POLIND;
+quit;
+
+
+/* 1) Comparativo por registro: SR_ORIG vs ramo_ok */
+proc sql;
+create table HISINI_FINAL_ORD1 as
+select 
+    a.*,
+    /* Prioridad: ramo_col > ramo_ind > SR_ORIG */
+    coalescec(b.ramo_col, c.ramo_ind, a.SR_ORIG) as CSRAMO length=40,
+    /* Bandera de comparación (case-insensitive, trim/espacios colapsados) */
+    case 
+        when missing(calculated CSRAMO) and missing(a.SR_ORIG) then 'IGUAL'
+        when not missing(calculated CSRAMO) and not missing(a.SR_ORIG)
+             and upcase(strip(compbl(calculated CSRAMO))) = upcase(strip(compbl(a.SR_ORIG)))
+             then 'IGUAL'
+        else 'DIFERENTE'
+    end as cmp_soli length=10
+from finalchido_updated3 as a
+left join Ramo_COL as b
+    on compress(a.polvig3_EMI) = b.poliza
+left join Ramo_IND as c
+    on compress(a.polvig3_EMI) = c.poliza
+;
+quit;
+
+data HISINI_FINAL_ORD2;
+    retain 
+        FEC_CONT SINIESTRO POLIZA SOLI RESERVA TITULAR AFECTADO FEC_OCU 
+        FEC_PRIGAS CLV_ICD10 SEX_AFE FEC_NACAFE DED COA DES_CIR CVE_CPT 
+        TIPO_SOL CSRAMO SR_ORIG TERRITORIO SISTEMA RVA_BD numatencion numfolio numdictamen Tipoaut 
+        t_pago fecha_factura fectmindict  
+        RFC_PRES PREST FAMILIA
+        NH GamaHospDesc ciudad estado dur_sin dur_alt ICD10_GAS EDAD RVA_INF 
+        fec_factg_ NH_ATEN M_med M_HOSP M_OTROS M_int M_FARM M_NI POOL_ok TNEG TCAR 
+        polvig3_EMI inivig3_EMI finvig3_EMI polvig_2 inivig_2 finvig_2 fechdict_ok Poliza_Vigente fecha_InicioV fecha_finV
+
+    ;
+    set HISINI_FINAL_ORD1;
+    keep 
+        FEC_CONT SINIESTRO POLIZA SOLI RESERVA TITULAR AFECTADO FEC_OCU  
+        FEC_PRIGAS CLV_ICD10 SEX_AFE FEC_NACAFE DED COA DES_CIR CVE_CPT 
+        TIPO_SOL CSRAMO SR_ORIG TERRITORIO SISTEMA RVA_BD numatencion numfolio numdictamen Tipoaut 
+        t_pago fecha_factura fectmindict  
+        RFC_PRES PREST FAMILIA
+        NH GamaHospDesc ciudad estado dur_sin dur_alt ICD10_GAS EDAD RVA_INF 
+        fec_factg_ NH_ATEN M_med M_HOSP M_OTROS M_int M_FARM M_NI POOL_ok TNEG TCAR AGTE_OK 
+        polvig3_EMI inivig3_EMI finvig3_EMI polvig_2 inivig_2 finvig_2 fechdict_ok Poliza_Vigente fecha_InicioV fecha_finV
+    ;
+run;
+
+data HISINI_FINAL_ORD2;
+	set HISINI_FINAL_ORD2(rename=(POOL_ok = pool));
+run;
+
+proc sort data=WORK.HISINI_FINAL_ORD2; by FEC_CONT; run;
+
+
+proc sql;
+    create table TABLAHISINI as
+    select 
+        FEC_CONT,
+        SINIESTRO,
+        POLIZA,
+        SOLI,
+        RESERVA,
+        TITULAR,
+        AFECTADO,
+        FEC_PRIGAS,
+        CLV_ICD10,
+        SEX_AFE,
+        FEC_NACAFE,
+        DED,
+        COA,
+        DES_CIR,
+        CVE_CPT,
+        TIPO_SOL,
+        CSRAMO,
+        SR_ORIG,
+        TERRITORIO,
+        SISTEMA,
+        RVA_BD,
+        numatencion,
+        numfolio,
+        numdictamen,
+        Tipoaut,
+        fec_fact as fecha_factura,
+        fectmindict,
+        RFC_PRES,
+        PREST,
+        FAMILIA,
+       	NH_ATEN as NH,
+        ciudad,
+        estado,
+        dur_sin,
+        dur_alt,
+        ICD10_GAS,
+        EDAD,
+        RVA_INF,
+		case 
+			when upcase(strip(tipo_pago)) = 'N' then 'ND'
+			when upcase(strip(tipo_pago)) = 'P' then 'PD' 
+			ELSE tipo_pago
+        END as t_pago, 
+        FEC_FACT_G as fec_factg_,
+        NH_ATEN,
+        M_med,
+        M_HOSP,
+        M_OTROS,
+        M_int,
+        M_FARM,
+        M_NI,
+        POOL as POOL_ok,
+        TNEG,
+        TCAR,
+        polvig3_EMI,
+        inivig3_EMI,
+        finvig3_EMI,
+        polvig_2,
+        FINI_VIG_2 as inivig_2,
+        FVEN_VIG_2 as finvig_2,
+        fechdict_ok,
+		POLVIG as Poliza_Vigente,
+		FINI_VIG as fecha_InicioV,
+		FVEN_VIG as fecha_finV,
+		ID_ASEG
+    from HISINI2.HS202508;
+quit;
+
+proc sql;
+ create table tpagodistintos as
+ select distinct t_pago from TABLAHISINI;
+quit;
+
+proc sql;
+    create table TABLAHISINI2 as
+    select *
+    from TABLAHISINI
+    where input(FEC_CONT, 6.) < 202501;
+quit;
+
+
+
+/* 0) Ordena por la llave (recomendado) */
+proc sort data=WORK.TABLAHISINI2; by FEC_CONT; run;
+
+
+data HISINI_FINAL_ORD2_nd;
+    set HISINI_FINAL_ORD2;
+
+    /* Reemplazar valores vacíos en columnas de carácter por 'ND' */
+    if missing(CLV_ICD10) then CLV_ICD10 = 'ND';
+    if missing(SEX_AFE) then SEX_AFE = 'ND';
+    if missing(DES_CIR) then DES_CIR = 'ND';
+    if missing(CVE_CPT) then CVE_CPT = 'ND';
+    if missing(TIPO_SOL) then TIPO_SOL = 'ND';
+	if missing (t_pago) then t_pago = 'ND';
+    if missing(fectmindict) then fectmindict = 'ND';
+    if missing(fecha_factura) then fecha_factura = 'ND';
+    if missing(fec_factg_) then fec_factg_ = 'ND';
+    if missing(numatencion) then numatencion = 'ND';
+    if missing(numfolio) then numfolio = 'ND';
+    if missing(numdictamen) then numdictamen = 'ND'; 
+    if missing(Tipoaut) then Tipoaut = 'ND';
+
+    /* Crear el campo ID_ASEG concatenando ASEGURADO y FEC_NACAFE sin guiones */
+    /* Convertir a carácter si no lo son, usando PUT() */
+    ID_ASEG = cat(trim(put(AFECTADO, $60.)), trim(put(FEC_NACAFE, $8.)));
+run;
+
+proc sort data=WORK.HISINI_FINAL_ORD2_nd; by FEC_CONT; run;
+
+
+/* 1) Agregar columnas faltantes con valor 'ND' */
+data TABLAHISINI2_COMPLETA;
+    set TABLAHISINI2;
+    length GamaHospDesc $200;
+    GamaHospDesc = 'ND';
+run;
+
+proc sort data=WORK.TABLAHISINI2_COMPLETA; by FEC_CONT; run;
+
+
+proc sort data=WORK.HISINI_FINAL_ORD2_nd; by FEC_CONT; run;
+
+
+/* 2) Append (concatenar ambas tablas) */
+data HISINI_FINAL_APPEND;
+    set TABLAHISINI2_COMPLETA HISINI_FINAL_ORD2_nd;
+run;
+
+/* 3) (opcional) Ordenar si deseas */
+proc sort data=HISINI_FINAL_APPEND;
+    by FEC_CONT;
+run;
+
+data HISINI_FINAL_APPEND2;
+set HISINI_FINAL_ORD2_nd;
+if tipo_sol in('U','P','T','I','D','A','C') then tipo_pago='PD';
+if tipo_sol in('R','G','V','E') then tipo_pago='R';
+
+/*CREAMOS TIPO DE PAGO*/
+if tipo_pago='' then tipo_pago='ND';
+run;
+
+
+
+proc sql;
+ create table tpagodistintos as
+ select distinct t_pago from HISINI_FINAL_APPEND;
+quit;
+
+proc sql;
+    create table TPAGO_ANIO as
+    select distinct 
+        substr(FEC_CONT, 1, 4) as ANIO,
+        t_pago
+    from HISINI_FINAL_APPEND
+    where not missing(FEC_CONT)
+    order by ANIO, t_pago;
+quit;
+
+
+proc sql;
+    create table HSallan as
+    select 
+        substr(t1.FEC_CONT, 1, 4) as anio,
+        t1.tipo_pago,
+        sum(t1.RESERVA) as RESERVA
+    from HISINI2.HS202509 t1
+    where 
+        t1.csramo contains 'GM'
+        and t1.sistema not in ('AK', 'GBG')
+        and t1.reserva not = 0
+    group by 1, 2;
+quit;
+
+
+
+data HSICTMP.HISINI_NuevoV2NOUSAR(compress=yes);
+    set WORK.HISINI_FINAL_ORD2_nd;
+run;
